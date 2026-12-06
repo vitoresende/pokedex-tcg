@@ -1,7 +1,7 @@
 import React from 'react';
 import { Card } from '../types';
 import { HoloCard } from './HoloCard';
-import { Heart, Plus, Minus, Layers, Star, CircleDollarSign } from 'lucide-react';
+import { BookMarked, Plus, Minus, Layers, Star, CircleDollarSign } from 'lucide-react';
 import { useCollection } from '../context/CollectionContext';
 import { useLanguage } from '../context/LanguageContext';
 import { soundEffects } from '../services/audio';
@@ -12,9 +12,9 @@ interface CardItemProps {
 }
 
 export const CardItem: React.FC<CardItemProps> = ({ card, onSelect }) => {
-  const { favorites, toggleFavorite, updateCardQuantity, isReadOnly } = useCollection();
+  const { toggleCardCollection, updateCardQuantity, isReadOnly, showToast } = useCollection();
   const { t, getCardName, getCardSetName, language } = useLanguage();
-  const isFavorite = favorites.includes(card.id);
+  const isInCollection = Boolean(card.is_collection);
 
   const cardName = getCardName(card);
   const setName = getCardSetName(card);
@@ -30,10 +30,19 @@ export const CardItem: React.FC<CardItemProps> = ({ card, onSelect }) => {
     updateCardQuantity(card.id, delta);
   };
 
-  const handleFavoriteClick = (e: React.MouseEvent) => {
+  const handleCollectionClick = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (isReadOnly) return;
-    toggleFavorite(card.id);
+    const result = toggleCardCollection(card.id);
+    if (result?.removedMain) {
+      showToast(
+        language === 'pt'
+          ? `"${cardName}" removida da Coleção e desmarcada como Principal`
+          : `"${cardName}" removed from Collection and unmarked as Main`,
+        undefined,
+        'info'
+      );
+    }
   };
 
   return (
@@ -49,21 +58,22 @@ export const CardItem: React.FC<CardItemProps> = ({ card, onSelect }) => {
       <div className="aspect-[2.5/3.5] w-full relative mb-2">
         <HoloCard card={card} className="w-full h-full" />
         
-        {/* Favorite Button / Indicator */}
-        {(!isReadOnly || isFavorite) && (
+        {/* Main Collection Button / Indicator */}
+        {(!isReadOnly || isInCollection) && (
           <button
-            onClick={handleFavoriteClick}
+            onClick={handleCollectionClick}
             disabled={isReadOnly}
-            aria-label={isFavorite ? t('cardItem.removeFavorite') : t('cardItem.addFavorite')}
-            className={`absolute top-2 left-2 z-30 p-1.5 rounded-full backdrop-blur-md transition-transform ${
+            title={isInCollection ? t('cardItem.removeFromCollection') : t('cardItem.addToCollection')}
+            aria-label={isInCollection ? t('cardItem.removeFromCollection') : t('cardItem.addToCollection')}
+            className={`absolute top-2 left-2 z-30 p-1.5 rounded-full backdrop-blur-md border transition-transform ${
               !isReadOnly ? 'active:scale-90' : 'cursor-default'
             } ${
-              isFavorite 
-                ? 'bg-red-500/90 text-white shadow-md' 
-                : 'bg-black/60 text-slate-300 hover:text-white'
+              isInCollection 
+                ? 'bg-indigo-500/95 text-white border-indigo-300/60 shadow-[0_0_8px_rgba(99,102,241,0.5)]' 
+                : 'bg-black/60 text-slate-300 hover:text-white border-white/10'
             }`}
           >
-            <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'fill-current' : ''}`} />
+            <BookMarked className="w-3.5 h-3.5" />
           </button>
         )}
 

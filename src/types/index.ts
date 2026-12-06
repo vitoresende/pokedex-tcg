@@ -28,6 +28,7 @@ export interface Card {
   price?: number;
   price_updated_at?: string;
   is_deck_card?: boolean;
+  is_collection?: boolean;
   updated_at?: string;
 }
 

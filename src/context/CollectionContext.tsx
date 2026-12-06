@@ -29,6 +29,7 @@ interface FilterState {
   onlyDuplicates: boolean;
   onlyDeckCards: boolean;
   onlyMainCards: boolean;
+  onlyCollection: boolean;
   sortBy: 'number' | 'name' | 'quantity' | 'rarity';
   sortDirection: 'asc' | 'desc';
 }
@@ -56,7 +57,6 @@ interface CollectionContextType {
   filters: FilterState;
   selectedCard: Card | null;
   selectedDeck: Deck | null;
-  favorites: string[];
   notes: Record<string, string>;
   isMuted: boolean;
   syncing: boolean;
@@ -73,6 +73,7 @@ interface CollectionContextType {
     totalOwnedCards: number;
     uniqueCardsCount: number;
     foilCardsCount: number;
+    collectionCardsCount: number;
     totalSetsCount: number;
     completionPercentage: number;
   };
@@ -81,7 +82,7 @@ interface CollectionContextType {
   setSelectedCard: (card: Card | null) => void;
   setSelectedDeck: (deck: Deck | null) => void;
   updateCardQuantity: (cardId: string, delta: number) => void;
-  toggleFavorite: (cardId: string) => void;
+  toggleCardCollection: (cardId: string) => { nextInCollection: boolean; removedMain: boolean } | null;
   updateCardNote: (cardId: string, note: string) => void;
   setMuted: (muted: boolean) => void;
   toggleMute: () => void;
@@ -123,6 +124,7 @@ const defaultFilters: FilterState = {
   onlyDuplicates: false,
   onlyDeckCards: false,
   onlyMainCards: false,
+  onlyCollection: false,
   sortBy: 'number',
   sortDirection: 'asc'
 };
@@ -511,6 +513,7 @@ interface LocalCardMeta {
   price?: number | null;
   price_updated_at?: string | null;
   is_deck_card?: boolean;
+  is_collection?: boolean;
   quantity?: number;
   updated_at: string;
 }
@@ -826,6 +829,7 @@ const normalizeCards = (rawCards: Card[], applyLocalMeta: boolean = true): Card[
       if (c.price !== undefined) existing.price = c.price;
       if (c.price_updated_at) existing.price_updated_at = c.price_updated_at;
       if (c.is_deck_card !== undefined) existing.is_deck_card = c.is_deck_card;
+      if (c.is_collection !== undefined) existing.is_collection = c.is_collection;
       if (c.updated_at && (!existing.updated_at || c.updated_at > existing.updated_at)) {
         existing.updated_at = c.updated_at;
       }
@@ -897,6 +901,9 @@ const normalizeCards = (rawCards: Card[], applyLocalMeta: boolean = true): Card[
         if (meta.is_deck_card !== undefined) {
           nextCard.is_deck_card = meta.is_deck_card;
         }
+        if (meta.is_collection !== undefined) {
+          nextCard.is_collection = meta.is_collection;
+        }
         if (meta.quantity !== undefined) {
           nextCard.quantity = meta.quantity;
         }
@@ -904,13 +911,14 @@ const normalizeCards = (rawCards: Card[], applyLocalMeta: boolean = true): Card[
       }
     }
 
-    // If cloud card has price or is_deck_card and is newer than localMeta, persist to localMeta
-    if (c.price !== undefined || c.is_deck_card !== undefined || c.updated_at) {
+    // If cloud card has price, is_deck_card or is_collection and is newer than localMeta, persist to localMeta
+    if (c.price !== undefined || c.is_deck_card !== undefined || c.is_collection !== undefined || c.updated_at) {
       const entry: LocalCardMeta = {
         ...(meta || {}),
         price: c.price !== undefined ? c.price : meta?.price,
         price_updated_at: c.price_updated_at || meta?.price_updated_at,
         is_deck_card: c.is_deck_card !== undefined ? c.is_deck_card : meta?.is_deck_card,
+        is_collection: c.is_collection !== undefined ? c.is_collection : meta?.is_collection,
         updated_at: c.updated_at || meta?.updated_at || new Date().toISOString()
       };
       if (canonicalKey) localMetaMap[canonicalKey] = entry;
@@ -953,11 +961,6 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [filters, setFilters] = useState<FilterState>(defaultFilters);
   const [selectedCard, setSelectedCard] = useState<Card | null>(null);
   const [selectedDeck, setSelectedDeck] = useState<Deck | null>(decks[0] || null);
-  
-  const [favorites, setFavorites] = useState<string[]>(() => {
-    const saved = localStorage.getItem('pokedex_tcg_favorites');
-    return saved ? JSON.parse(saved) : [];
-  });
 
   const [notes, setNotes] = useState<Record<string, string>>(() => {
     const saved = localStorage.getItem('pokedex_tcg_notes');
@@ -1116,11 +1119,6 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   useEffect(() => {
     if (isReadOnly) return;
-    localStorage.setItem('pokedex_tcg_favorites', JSON.stringify(favorites));
-  }, [favorites, isReadOnly]);
-
-  useEffect(() => {
-    if (isReadOnly) return;
     localStorage.setItem('pokedex_tcg_notes', JSON.stringify(notes));
   }, [notes, isReadOnly]);
 
@@ -1153,7 +1151,6 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               quantity: data.quantities[c.id] !== undefined ? data.quantities[c.id] : c.quantity
             })));
           }
-          if (data.favorites) setFavorites(data.favorites);
           if (data.notes) setNotes(data.notes);
           if (data.decks && Array.isArray(data.decks)) setDecks(data.decks.map(normalizeDeck));
           setLastSyncedAt(data.lastUpdated ? new Date(data.lastUpdated) : new Date());
@@ -1225,6 +1222,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                   const mergedCard: Card = {
                     ...cloudCard,
                     is_deck_card: localMatch.is_deck_card,
+                    is_collection: localMatch.is_collection,
                     quantity: localMatch.quantity,
                     updated_at: localMatch.updated_at
                   };
@@ -1266,7 +1264,6 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
               quantity: data.quantities[c.id] !== undefined ? data.quantities[c.id] : c.quantity
             })), true));
           }
-          if (data.favorites) setFavorites(data.favorites);
           if (data.notes) setNotes(data.notes);
           if (data.decks && Array.isArray(data.decks)) setDecks(data.decks.map(normalizeDeck));
           setActiveShareToken(data.shareToken || null);
@@ -1280,7 +1277,6 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           await syncUserCollectionToFirestore(user!.uid, {
             quantities,
             notes: {},
-            favorites: [],
             decks: initialDecks as any,
             cards: normalizedInitial as any
           });
@@ -1321,7 +1317,6 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         await syncUserCollectionToFirestore(user.uid, {
           quantities,
           notes,
-          favorites,
           decks,
           cards,
           shareToken: activeShareToken,
@@ -1345,7 +1340,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }, 350);
 
     return () => clearTimeout(timer);
-  }, [cards, favorites, notes, decks, isInitializedFromCloud, user?.uid, user?.displayName, user?.email, isAllowed, isReadOnly, activeShareToken]);
+  }, [cards, notes, decks, isInitializedFromCloud, user?.uid, user?.displayName, user?.email, isAllowed, isReadOnly, activeShareToken]);
 
   const setMuted = (muted: boolean) => {
     setIsMuted(muted);
@@ -1375,12 +1370,52 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
   };
 
-  const toggleFavorite = (cardId: string) => {
-    if (isReadOnly) return;
-    soundEffects.playFoilShine();
-    setFavorites(prev => 
-      prev.includes(cardId) ? prev.filter(id => id !== cardId) : [...prev, cardId]
-    );
+  const toggleCardCollection = (cardId: string): { nextInCollection: boolean; removedMain: boolean } | null => {
+    if (isReadOnly) return null;
+    const targetCard = cards.find(c => c.id === cardId);
+    if (!targetCard) return null;
+
+    const nextInCollection = !targetCard.is_collection;
+    const removedMain = !nextInCollection && Boolean(targetCard.is_deck_card);
+    if (nextInCollection) {
+      soundEffects.playFoilShine();
+    } else {
+      soundEffects.playClick();
+    }
+
+    const nowIso = new Date().toISOString();
+    setCards(prev => prev.map(c => {
+      if (c.id === cardId) {
+        const nextMain = removedMain ? false : c.is_deck_card;
+        const nextCard: Card = {
+          ...c,
+          is_collection: nextInCollection,
+          ...(removedMain ? { is_deck_card: false } : {}),
+          updated_at: nowIso
+        };
+        saveLocalCardMeta(nextCard, {
+          is_collection: nextInCollection,
+          ...(removedMain ? { is_deck_card: nextMain } : {}),
+          updated_at: nowIso
+        });
+        if (nextCard.id?.startsWith('custom-card-')) {
+          saveLocalAddedCard(nextCard);
+        }
+        return nextCard;
+      }
+      return c;
+    }));
+
+    if (selectedCard && selectedCard.id === cardId) {
+      setSelectedCard(prev => prev ? {
+        ...prev,
+        is_collection: nextInCollection,
+        ...(removedMain ? { is_deck_card: false } : {}),
+        updated_at: nowIso
+      } : null);
+    }
+
+    return { nextInCollection, removedMain };
   };
 
   const updateCardNote = (cardId: string, note: string) => {
@@ -1496,33 +1531,50 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     soundEffects.playClick();
     const nowIso = new Date().toISOString();
 
+    const buildUpdatedCard = (card: Card): { nextCard: Card; metaPatch: Partial<LocalCardMeta> } => {
+      const effectiveData: Partial<Card> = { ...updatedData };
+      // All main cards automatically belong to the main collection
+      if (effectiveData.is_deck_card === true) {
+        effectiveData.is_collection = true;
+      } else if (effectiveData.is_collection === false && effectiveData.is_deck_card === undefined && card.is_deck_card) {
+        effectiveData.is_deck_card = false;
+      }
+
+      const nextCard: Card = {
+        ...card,
+        ...effectiveData,
+        updated_at: nowIso
+      };
+      if ('price' in effectiveData && effectiveData.price === undefined) {
+        delete nextCard.price;
+      }
+      if ('price_updated_at' in effectiveData && effectiveData.price_updated_at === undefined) {
+        delete nextCard.price_updated_at;
+      }
+
+      const metaPatch: Partial<LocalCardMeta> = { updated_at: nowIso };
+      if ('price' in effectiveData) {
+        metaPatch.price = effectiveData.price === undefined ? null : effectiveData.price;
+      }
+      if ('price_updated_at' in effectiveData) {
+        metaPatch.price_updated_at = effectiveData.price_updated_at === undefined ? null : effectiveData.price_updated_at;
+      }
+      if ('is_deck_card' in effectiveData) {
+        metaPatch.is_deck_card = Boolean(effectiveData.is_deck_card);
+      }
+      if ('is_collection' in effectiveData) {
+        metaPatch.is_collection = Boolean(effectiveData.is_collection);
+      }
+      if ('quantity' in effectiveData && effectiveData.quantity !== undefined) {
+        metaPatch.quantity = effectiveData.quantity;
+      }
+
+      return { nextCard, metaPatch };
+    };
+
     setCards(prev => prev.map(c => {
       if (c.id === cardId) {
-        const nextCard: Card = {
-          ...c,
-          ...updatedData,
-          updated_at: nowIso
-        };
-        if ('price' in updatedData && updatedData.price === undefined) {
-          delete nextCard.price;
-        }
-        if ('price_updated_at' in updatedData && updatedData.price_updated_at === undefined) {
-          delete nextCard.price_updated_at;
-        }
-
-        const metaPatch: Partial<LocalCardMeta> = { updated_at: nowIso };
-        if ('price' in updatedData) {
-          metaPatch.price = updatedData.price === undefined ? null : updatedData.price;
-        }
-        if ('price_updated_at' in updatedData) {
-          metaPatch.price_updated_at = updatedData.price_updated_at === undefined ? null : updatedData.price_updated_at;
-        }
-        if ('is_deck_card' in updatedData) {
-          metaPatch.is_deck_card = Boolean(updatedData.is_deck_card);
-        }
-        if ('quantity' in updatedData && updatedData.quantity !== undefined) {
-          metaPatch.quantity = updatedData.quantity;
-        }
+        const { nextCard, metaPatch } = buildUpdatedCard(c);
         saveLocalCardMeta(nextCard, metaPatch);
         if (nextCard.id?.startsWith('custom-card-')) {
           saveLocalAddedCard(nextCard);
@@ -1536,18 +1588,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (selectedCard?.id === cardId) {
       setSelectedCard(prev => {
         if (!prev) return null;
-        const nextSelected: Card = {
-          ...prev,
-          ...updatedData,
-          updated_at: nowIso
-        };
-        if ('price' in updatedData && updatedData.price === undefined) {
-          delete nextSelected.price;
-        }
-        if ('price_updated_at' in updatedData && updatedData.price_updated_at === undefined) {
-          delete nextSelected.price_updated_at;
-        }
-        return nextSelected;
+        return buildUpdatedCard(prev).nextCard;
       });
     }
   };
@@ -1575,14 +1616,36 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setCards(prev => prev.map(c => {
       if (c.id === cardId) {
         const nextMain = !c.is_deck_card;
-        saveLocalCardMeta(c, { is_deck_card: nextMain, updated_at: nowIso });
-        return { ...c, is_deck_card: nextMain, updated_at: nowIso };
+        const nextCard: Card = {
+          ...c,
+          is_deck_card: nextMain,
+          ...(nextMain ? { is_collection: true } : {}),
+          updated_at: nowIso
+        };
+        saveLocalCardMeta(nextCard, {
+          is_deck_card: nextMain,
+          ...(nextMain ? { is_collection: true } : {}),
+          updated_at: nowIso
+        });
+        if (nextCard.id?.startsWith('custom-card-')) {
+          saveLocalAddedCard(nextCard);
+        }
+        return nextCard;
       }
       return c;
     }));
 
     if (selectedCard && selectedCard.id === cardId) {
-      setSelectedCard(prev => prev ? { ...prev, is_deck_card: !prev.is_deck_card, updated_at: nowIso } : null);
+      setSelectedCard(prev => {
+        if (!prev) return null;
+        const nextMain = !prev.is_deck_card;
+        return {
+          ...prev,
+          is_deck_card: nextMain,
+          ...(nextMain ? { is_collection: true } : {}),
+          updated_at: nowIso
+        };
+      });
     }
   };
 
@@ -1985,7 +2048,6 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       await syncUserCollectionToFirestore(user.uid, {
         quantities,
         notes,
-        favorites,
         decks,
         cards,
         shareToken: activeShareToken,
@@ -2021,7 +2083,6 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         {
           quantities,
           notes,
-          favorites,
           decks,
           cards
         }
@@ -2066,6 +2127,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const totalOwned = cards.reduce((acc, c) => acc + c.quantity, 0);
     const uniqueCount = cards.filter(c => c.quantity > 0).length;
     const foilCount = cards.filter(c => c.is_foil && c.quantity > 0).length;
+    const collectionCount = cards.filter(c => Boolean(c.is_collection)).length;
     const sets = new Set(cards.map(c => c.set_code).filter(Boolean));
     const completion = cards.length > 0 ? Math.round((uniqueCount / cards.length) * 100) : 0;
 
@@ -2073,6 +2135,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       totalOwnedCards: totalOwned,
       uniqueCardsCount: uniqueCount,
       foilCardsCount: foilCount,
+      collectionCardsCount: collectionCount,
       totalSetsCount: sets.size,
       completionPercentage: completion
     };
@@ -2183,6 +2246,9 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (filters.onlyMainCards) {
       result = result.filter(c => Boolean(c.is_deck_card));
     }
+    if (filters.onlyCollection) {
+      result = result.filter(c => Boolean(c.is_collection));
+    }
 
     // Sorting
     result.sort((a, b) => {
@@ -2214,7 +2280,6 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         filters,
         selectedCard,
         selectedDeck,
-        favorites,
         notes,
         isMuted,
         syncing,
@@ -2233,7 +2298,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setSelectedCard,
         setSelectedDeck,
         updateCardQuantity,
-        toggleFavorite,
+        toggleCardCollection,
         updateCardNote,
         setMuted,
         toggleMute,

@@ -286,8 +286,9 @@ export const PokemonCardsModal: React.FC<PokemonCardsModalProps> = ({
                           const cName = card.name_pt || card.name_en;
                           showToast(
                             nextMain
-                              ? (language === 'pt' ? `⭐ "${cName}" marcada como Carta Principal!` : `⭐ "${cName}" marked as Main Card!`)
+                              ? (language === 'pt' ? `⭐ "${cName}" marcada como Principal e adicionada à Coleção!` : `⭐ "${cName}" marked as Main and added to Collection!`)
                               : (language === 'pt' ? `"${cName}" desmarcada como principal` : `"${cName}" unmarked as main card`),
+                            undefined,
                             'info'
                           );
                         }}

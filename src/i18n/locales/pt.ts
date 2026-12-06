@@ -82,6 +82,7 @@ export const pt: TranslationKeys = {
     "resetFilters": "Limpar",
     "foilOnly": "Apenas Foil / Holo",
     "mainOnly": "Principais",
+    "collectionOnly": "Coleção",
     "mappedInDecks": "Presentes em Decks",
     "ownedOnly": "Obtidas (Qtd > 0)",
     "duplicatesOnly": "Repetidas (>1)",
@@ -104,14 +105,14 @@ export const pt: TranslationKeys = {
     }
   },
   "cardItem": {
-    "removeFavorite": "Remover dos favoritos",
-    "addFavorite": "Adicionar aos favoritos",
+    "removeFromCollection": "Remover da coleção principal",
+    "addToCollection": "Adicionar à coleção principal",
     "deckPrefix": "D"
   },
   "cardDetail": {
     "titlePrefix": "Dados da Pokédex //",
-    "favorite": "Favorita",
-    "addToFavs": "Favoritar",
+    "inCollection": "Na Coleção",
+    "addToCollection": "Coleção",
     "qty": "Qtd:",
     "removeCard": "Remover esta carta da coleção",
     "confirmDelete": "Remover \"{name}\" da coleção?",
@@ -338,9 +339,9 @@ export const pt: TranslationKeys = {
     "cloudSyncDesc": "Salvamento automático contínuo de cartas, quantidades, decks personalizados e anotações",
     "totalOwned": "Total Obtido",
     "customDecks": "Decks Customizados",
-    "favorites": "Favoritas",
+    "collectionCards": "Na Coleção",
     "lastCloudSync": "Última Sincronização",
-    "syncExplanation": "Cada alteração realizada (ajuste de quantidades, montagem de decks, favoritas) é automaticamente persistida em tempo real na sua coleção privada do Cloud Firestore.",
+    "syncExplanation": "Cada alteração realizada (ajuste de quantidades, montagem de decks, marcação de coleção principal) é automaticamente persistida em tempo real na sua coleção privada do Cloud Firestore.",
     "forceSync": "Forçar Sincronização Agora",
     "syncing": "Sincronizando...",
     "whitelistWarning": "Seu e-mail não está cadastrado em VITE_ALLOWED_EMAILS. Adicione-o ao arquivo .env para habilitar a sincronização em tempo real.",

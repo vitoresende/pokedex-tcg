@@ -142,7 +142,7 @@ export async function syncUserCollectionToFirestore(
   data: {
     quantities: Record<string, number>;
     notes: Record<string, string>;
-    favorites: string[];
+    favorites?: string[];
     decks?: any[];
     cards?: any[];
     shareToken?: string | null;
@@ -166,7 +166,7 @@ export async function syncUserCollectionToFirestore(
         ownerName: cleanData.ownerName || 'Treinador Pokémon',
         quantities: cleanData.quantities,
         notes: cleanData.notes,
-        favorites: cleanData.favorites,
+        ...(cleanData.favorites !== undefined ? { favorites: cleanData.favorites } : {}),
         decks: cleanData.decks || [],
         cards: cleanData.cards || [],
         lastUpdated: timestamp
@@ -190,7 +190,7 @@ export async function publishSharedCollectionToFirestore(
   data: {
     quantities: Record<string, number>;
     notes: Record<string, string>;
-    favorites: string[];
+    favorites?: string[];
     decks: any[];
     cards: any[];
   }
@@ -213,7 +213,7 @@ export async function publishSharedCollectionToFirestore(
       ownerName: ownerName || 'Treinador Pokémon',
       quantities: cleanData.quantities,
       notes: cleanData.notes,
-      favorites: cleanData.favorites,
+      ...(cleanData.favorites !== undefined ? { favorites: cleanData.favorites } : {}),
       decks: cleanData.decks,
       cards: cleanData.cards,
       lastUpdated: timestamp

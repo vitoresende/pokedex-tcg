@@ -80,6 +80,7 @@ export const en = {
     "resetFilters": "Reset",
     "foilOnly": "Foil / Holo Only",
     "mainOnly": "Main Cards",
+    "collectionOnly": "Collection",
     "mappedInDecks": "Mapped in Decks",
     "ownedOnly": "Owned (Qty > 0)",
     "duplicatesOnly": "Duplicates (>1)",
@@ -102,14 +103,14 @@ export const en = {
     }
   },
   "cardItem": {
-    "removeFavorite": "Remove from favorites",
-    "addFavorite": "Add to favorites",
+    "removeFromCollection": "Remove from main collection",
+    "addToCollection": "Add to main collection",
     "deckPrefix": "D"
   },
   "cardDetail": {
     "titlePrefix": "Pokédex Data //",
-    "favorite": "Favorite",
-    "addToFavs": "Add to Favs",
+    "inCollection": "In Collection",
+    "addToCollection": "Collection",
     "qty": "Qty:",
     "removeCard": "Remove this card from collection",
     "confirmDelete": "Remove \"{name}\" from collection?",
@@ -336,9 +337,9 @@ export const en = {
     "cloudSyncDesc": "Continuous auto-save for cards, quantities, custom decks & notes",
     "totalOwned": "Total Owned",
     "customDecks": "Custom Decks",
-    "favorites": "Favorites",
+    "collectionCards": "Collection",
     "lastCloudSync": "Last Cloud Sync",
-    "syncExplanation": "Every change you make (adjusting card quantities, building decks, adding favorites) is automatically persisted in real-time to your private Cloud Firestore collection.",
+    "syncExplanation": "Every change you make (adjusting card quantities, building decks, marking main collection cards) is automatically persisted in real-time to your private Cloud Firestore collection.",
     "forceSync": "Force Sync Now",
     "syncing": "Syncing...",
     "whitelistWarning": "Your email is not in VITE_ALLOWED_EMAILS. Add it to .env to enable real-time Cloud Firestore synchronization.",

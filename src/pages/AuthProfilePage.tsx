@@ -14,7 +14,7 @@ import { CURRENT_VERSION_INFO, checkForAppUpdate, forceAppUpdateAndClearCache } 
 export const AuthProfilePage: React.FC = () => {
   const { user, isAllowed, allowedEmails, authError, loginWithGoogle, logout, exitGuestMode } = useAuth();
   const { 
-    syncToCloud, syncing, syncStatus, lastSyncedAt, stats, decks, favorites, isMuted, setMuted,
+    syncToCloud, syncing, syncStatus, lastSyncedAt, stats, decks, isMuted, setMuted,
     isSyncingSets, setsSyncStatus, lastSetsSyncedAt, totalSyncedSetsCount, syncSetsMetadata,
     isReadOnly, sharedOwnerName, activeShareToken, isManagingShare, generateShareLink, revokeShareLink
   } = useCollection();
@@ -380,8 +380,8 @@ export const AuthProfilePage: React.FC = () => {
               <span className="text-cyan-300 font-bold text-lg">{decks.length}</span>
             </div>
             <div className="bg-pokedex-darker p-3 sm:p-3.5 rounded-2xl border border-slate-800 text-center min-w-0 overflow-hidden">
-              <span className="text-slate-400 text-[10px] uppercase block truncate">{t('profile.favorites')}</span>
-              <span className="text-rose-400 font-bold text-lg">{favorites.length}</span>
+              <span className="text-slate-400 text-[10px] uppercase block truncate">{t('profile.collectionCards')}</span>
+              <span className="text-indigo-400 font-bold text-lg">{stats.collectionCardsCount}</span>
             </div>
           </div>
         </div>
@@ -553,8 +553,8 @@ export const AuthProfilePage: React.FC = () => {
                 <span className="text-cyan-300 font-bold text-lg">{decks.length}</span>
               </div>
               <div className="bg-pokedex-darker p-3.5 rounded-2xl border border-slate-800 text-center min-w-0 overflow-hidden">
-                <span className="text-slate-400 text-[10px] uppercase block truncate">{t('profile.favorites')}</span>
-                <span className="text-rose-400 font-bold text-lg">{favorites.length}</span>
+                <span className="text-slate-400 text-[10px] uppercase block truncate">{t('profile.collectionCards')}</span>
+                <span className="text-indigo-400 font-bold text-lg">{stats.collectionCardsCount}</span>
               </div>
               <div className="bg-pokedex-darker p-3.5 rounded-2xl border border-slate-800 text-center min-w-0 overflow-hidden">
                 <span className="text-slate-400 text-[10px] uppercase block truncate">{t('profile.lastCloudSync')}</span>
