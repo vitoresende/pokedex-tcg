@@ -3,7 +3,7 @@ import { Card } from '../types';
 import { HoloCard } from './HoloCard';
 import { ConfirmModal } from './ConfirmModal';
 import { 
-  X, Heart, Plus, Minus, Layers, Sparkles, Save, 
+  X, BookMarked, Plus, Minus, Layers, Sparkles, Save, 
   Trash2, PlusCircle, CheckCircle2, Image as ImageIcon, 
   RefreshCw, Search, Loader2, ChevronDown, CircleDollarSign, Star, Calendar 
 } from 'lucide-react';
@@ -41,7 +41,7 @@ function parsePriceValue(raw: string): number | undefined {
 
 export const CardDetailModal: React.FC<CardDetailModalProps> = ({ card, onClose, onNavigateToDeck }) => {
   const { 
-    cards, favorites, toggleFavorite, updateCardQuantity, notes, 
+    cards, toggleCardCollection, updateCardQuantity, notes, 
     updateCardNote, decks, addCardToDeck, updateCard, deleteCard, 
     selectDeckCardForPokemon, isReadOnly, showToast, syncing 
   } = useCollection();
@@ -147,7 +147,7 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({ card, onClose,
 
   const similarMatches = findSimilarCards(card, cards, 4);
 
-  const isFavorite = favorites.includes(card.id);
+  const isInCollection = Boolean(card.is_collection);
   const cardName = getCardName(card);
   const setName = getCardSetName(card);
 
@@ -252,6 +252,21 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({ card, onClose,
   const hasPokemonMatch = matchedPokemonIds.length > 0;
   const isDeckCard = Boolean(card?.is_deck_card);
 
+  const handleToggleCollection = () => {
+    if (isReadOnly || !card) return;
+    const result = toggleCardCollection(card.id);
+    if (!result) return;
+    if (result.removedMain) {
+      showToast(
+        language === 'pt'
+          ? `"${cardName}" removida da Coleção e desmarcada como Principal`
+          : `"${cardName}" removed from Collection and unmarked as Main`,
+        undefined,
+        'info'
+      );
+    }
+  };
+
   const handleToggleDeckCard = () => {
     if (isReadOnly || !card) return;
     soundEffects.playClick();
@@ -260,18 +275,23 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({ card, onClose,
       const { price: finalPrice, price_updated_at: finalDate } = commitPriceUpdate(false);
       updateCard(card.id, {
         is_deck_card: nextIsMain,
+        ...(nextIsMain ? { is_collection: true } : {}),
         price: finalPrice,
         price_updated_at: finalDate
       });
     } else if (hasPokemonMatch) {
       selectDeckCardForPokemon(matchedPokemonIds[0], card.id);
     } else {
-      updateCard(card.id, { is_deck_card: nextIsMain });
+      updateCard(card.id, {
+        is_deck_card: nextIsMain,
+        ...(nextIsMain ? { is_collection: true } : {})
+      });
     }
     showToast(
       nextIsMain
-        ? (language === 'pt' ? `⭐ "${cardName}" marcada como Carta Principal!` : `⭐ "${cardName}" marked as Main Card!`)
+        ? (language === 'pt' ? `⭐ "${cardName}" marcada como Principal e adicionada à Coleção!` : `⭐ "${cardName}" marked as Main and added to Collection!`)
         : (language === 'pt' ? `"${cardName}" desmarcada como principal` : `"${cardName}" unmarked as main card`),
+      undefined,
       'info'
     );
   };
@@ -332,17 +352,20 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({ card, onClose,
               <HoloCard card={card} isDetailed className="w-full h-full" />
             </div>
 
-            {/* Quick Actions: Favorite & Quantity */}
+            {/* Quick Actions: Main Collection & Quantity */}
             <div className="w-full flex items-center justify-between bg-pokedex-darker p-3 rounded-2xl border border-slate-800">
               <button
-                onClick={() => !isReadOnly && toggleFavorite(card.id)}
+                onClick={handleToggleCollection}
                 disabled={isReadOnly}
+                title={isInCollection ? t('cardItem.removeFromCollection') : t('cardItem.addToCollection')}
                 className={`flex items-center space-x-2 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
-                  isFavorite ? 'bg-red-500/20 text-red-400 border border-red-500/40' : 'bg-slate-800 text-slate-300'
+                  isInCollection
+                    ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/40'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700/60'
                 }`}
               >
-                <Heart className={`w-4 h-4 ${isFavorite ? 'fill-current' : ''}`} />
-                <span>{isFavorite ? t('cardDetail.favorite') : t('cardDetail.addToFavs')}</span>
+                <BookMarked className="w-4 h-4 shrink-0" />
+                <span>{isInCollection ? t('cardDetail.inCollection') : t('cardDetail.addToCollection')}</span>
               </button>
 
               <div className="flex items-center space-x-2">
