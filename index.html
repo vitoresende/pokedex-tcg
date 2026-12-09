@@ -49,10 +49,15 @@
             var remoteKey = data.version + '_' + (data.buildNumber || '') + '_' + (data.buildTime || '');
             var storedVersion = localStorage.getItem('pokedex_installed_version');
             var storedKey = localStorage.getItem('pokedex_installed_build_key');
-            if ((storedVersion && storedVersion !== data.version) || (storedKey && storedKey !== remoteKey)) {
+            var attemptedKey = sessionStorage.getItem('pokedex_auto_update_attempted_key');
+            if (((storedVersion && storedVersion !== data.version) || (storedKey && storedKey !== remoteKey)) && attemptedKey !== remoteKey) {
               localStorage.setItem('pokedex_installed_version', data.version);
               localStorage.setItem('pokedex_installed_build_key', remoteKey);
-              window.location.replace('/?v_reload=' + Date.now());
+              sessionStorage.setItem('pokedex_auto_update_attempted_key', remoteKey);
+              var targetUrl = new URL(window.location.href);
+              targetUrl.searchParams.delete('v_flush');
+              targetUrl.searchParams.set('v_reload', String(Date.now()));
+              window.location.replace(targetUrl.toString());
             } else {
               localStorage.setItem('pokedex_installed_version', data.version);
               localStorage.setItem('pokedex_installed_build_key', remoteKey);

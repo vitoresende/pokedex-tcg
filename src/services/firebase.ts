@@ -7,7 +7,18 @@ import {
   onAuthStateChanged,
   User as FirebaseUser
 } from 'firebase/auth';
-import { getFirestore, initializeFirestore, doc, setDoc, getDoc, deleteDoc, collection, Firestore } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  doc,
+  setDoc,
+  getDoc,
+  getDocFromServer,
+  deleteDoc,
+  onSnapshot,
+  Firestore,
+  Unsubscribe
+} from 'firebase/firestore';
 import { getStorage, ref, uploadBytes, getDownloadURL, FirebaseStorage } from 'firebase/storage';
 
 // Configuration read from environment variables (.env)
@@ -145,32 +156,40 @@ export async function syncUserCollectionToFirestore(
     favorites?: string[];
     decks?: any[];
     cards?: any[];
+    deletedCards?: Record<string, string>;
     shareToken?: string | null;
     ownerName?: string;
+    clientId?: string;
   }
 ) {
   if (!db || !userId) return false;
   try {
     const timestamp = new Date().toISOString();
-    const cleanData = sanitizeForFirestore(data);
+    const { clientId, ...rest } = data;
+    const cleanData = sanitizeForFirestore(rest);
     const userRef = doc(db, 'users', userId);
     await setDoc(userRef, {
       ...cleanData,
+      ...(clientId ? { lastClientId: clientId } : {}),
       lastUpdated: timestamp
     }, { merge: true });
 
     if (cleanData.shareToken) {
-      const sharedRef = doc(db, 'shared_collections', cleanData.shareToken);
-      await setDoc(sharedRef, {
-        ownerUid: userId,
-        ownerName: cleanData.ownerName || 'Treinador Pokémon',
-        quantities: cleanData.quantities,
-        notes: cleanData.notes,
-        ...(cleanData.favorites !== undefined ? { favorites: cleanData.favorites } : {}),
-        decks: cleanData.decks || [],
-        cards: cleanData.cards || [],
-        lastUpdated: timestamp
-      }, { merge: true });
+      try {
+        const sharedRef = doc(db, 'shared_collections', cleanData.shareToken);
+        await setDoc(sharedRef, {
+          ownerUid: userId,
+          ownerName: cleanData.ownerName || 'Treinador Pokémon',
+          quantities: cleanData.quantities,
+          notes: cleanData.notes,
+          ...(cleanData.favorites !== undefined ? { favorites: cleanData.favorites } : {}),
+          decks: cleanData.decks || [],
+          cards: cleanData.cards || [],
+          lastUpdated: timestamp
+        }, { merge: true });
+      } catch (sharedErr) {
+        console.warn('Could not mirror update to shared_collections:', sharedErr);
+      }
     }
     return true;
   } catch (error) {
@@ -261,7 +280,7 @@ export async function loadSharedCollectionFromFirestore(shareToken: string) {
   if (!db || !shareToken) return null;
   try {
     const sharedRef = doc(db, 'shared_collections', shareToken);
-    const snap = await getDoc(sharedRef);
+    const snap = await getDocFromServer(sharedRef).catch(() => getDoc(sharedRef));
     if (snap.exists()) {
       return snap.data();
     }
@@ -273,21 +292,90 @@ export async function loadSharedCollectionFromFirestore(shareToken: string) {
 }
 
 /**
- * Load user collection and custom decks from Cloud Firestore
+ * Real-time subscription to a shared collection snapshot (Read-Only Visitor Mode)
  */
-export async function loadUserCollectionFromFirestore(userId: string) {
-  if (!db || !userId) return null;
-  try {
-    const userRef = doc(db, 'users', userId);
-    const snap = await getDoc(userRef);
-    if (snap.exists()) {
-      return snap.data();
+export function subscribeSharedCollectionFromFirestore(
+  shareToken: string,
+  onData: (data: Record<string, any> | null) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  if (!db || !shareToken) return () => {};
+  const sharedRef = doc(db, 'shared_collections', shareToken);
+  return onSnapshot(
+    sharedRef,
+    (snap) => {
+      onData(snap.exists() ? snap.data() : null);
+    },
+    (error) => {
+      console.error('Shared collection onSnapshot error:', error);
+      if (onError) onError(error);
     }
-    return null;
-  } catch (error) {
-    console.error('Error loading from Firestore:', error);
-    return null;
+  );
+}
+
+/**
+ * Load user collection and custom decks from Cloud Firestore.
+ * Throws on network/permission errors so callers never mistake a transient failure
+ * for a brand-new user with an empty cloud document.
+ */
+export async function loadUserCollectionFromFirestore(
+  userId: string,
+  options?: { fromServer?: boolean }
+) {
+  if (!db || !userId) return null;
+  const userRef = doc(db, 'users', userId);
+  let snap;
+  if (options?.fromServer) {
+    try {
+      snap = await getDocFromServer(userRef);
+    } catch (err: any) {
+      const code = err?.code || '';
+      if (code === 'unavailable' || code === 'failed-precondition') {
+        snap = await getDoc(userRef);
+      } else {
+        throw err;
+      }
+    }
+  } else {
+    snap = await getDoc(userRef);
   }
+  if (snap.exists()) {
+    return snap.data();
+  }
+  return null;
+}
+
+/**
+ * Real-time subscription to the authenticated user's Cloud Firestore collection document.
+ * Ensures changes from desktop/mobile/PWA devices stay synchronized automatically.
+ */
+export function subscribeUserCollectionFromFirestore(
+  userId: string,
+  onData: (payload: {
+    exists: boolean;
+    data: Record<string, any> | null;
+    fromCache: boolean;
+    hasPendingWrites: boolean;
+  }) => void,
+  onError?: (error: Error) => void
+): Unsubscribe {
+  if (!db || !userId) return () => {};
+  const userRef = doc(db, 'users', userId);
+  return onSnapshot(
+    userRef,
+    (snap) => {
+      onData({
+        exists: snap.exists(),
+        data: snap.exists() ? snap.data() : null,
+        fromCache: snap.metadata.fromCache,
+        hasPendingWrites: snap.metadata.hasPendingWrites
+      });
+    },
+    (error) => {
+      console.error('User collection onSnapshot error:', error);
+      if (onError) onError(error);
+    }
+  );
 }
 
 /**

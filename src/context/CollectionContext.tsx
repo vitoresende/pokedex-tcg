@@ -4,13 +4,15 @@ import initialDecks from '../data/decks.json';
 import { Card, Deck, DeckCardItem, CardRarityInfo } from '../types';
 import { soundEffects } from '../services/audio';
 import { useAuth } from './AuthContext';
-import { 
-  syncUserCollectionToFirestore, 
+import {
+  syncUserCollectionToFirestore,
   loadUserCollectionFromFirestore,
+  subscribeUserCollectionFromFirestore,
   generateSecureShareToken,
   publishSharedCollectionToFirestore,
   revokeSharedCollectionFromFirestore,
-  loadSharedCollectionFromFirestore
+  loadSharedCollectionFromFirestore,
+  subscribeSharedCollectionFromFirestore
 } from '../services/firebase';
 import { loadAndApplySetsMetadata, syncSetsToCloudAndLocal, getCachedSetsList, ensureSetInCatalog, SyncedSetItem } from '../services/tcgSetsService';
 import { loadAndApplyRaritiesMetadata, syncRaritiesToCloudAndLocal, getCachedRaritiesList } from '../services/raritiesService';
@@ -61,6 +63,7 @@ interface CollectionContextType {
   isMuted: boolean;
   syncing: boolean;
   syncStatus: CloudSyncStatus;
+  syncError: string | null;
   lastSyncedAt: Date | null;
   isReadOnly: boolean;
   sharedOwnerName: string | null;
@@ -87,6 +90,7 @@ interface CollectionContextType {
   setMuted: (muted: boolean) => void;
   toggleMute: () => void;
   syncToCloud: () => Promise<boolean>;
+  pullFromCloud: () => Promise<boolean>;
   isSyncingSets: boolean;
   setsSyncStatus: CloudSyncStatus;
   lastSetsSyncedAt: Date | null;
@@ -149,7 +153,7 @@ const COLOR_MAP: Record<string, { name: string; slug: string; bg: string }> = {
 
 const STORAGE_BUCKET = import.meta.env.VITE_FIREBASE_STORAGE_BUCKET || 'pokedex-tcg-782d5.firebasestorage.app';
 
-const getStorageCardUrl = (filename: string) => 
+const getStorageCardUrl = (filename: string) =>
   `https://firebasestorage.googleapis.com/v0/b/${STORAGE_BUCKET}/o/cards%2F${encodeURIComponent(filename)}?alt=media`;
 
 export const BASIC_ENERGY_CONFIG: Record<string, { code: string; num: string; filename: string; cdn: string }> = {
@@ -165,9 +169,9 @@ export const BASIC_ENERGY_CONFIG: Record<string, { code: string; num: string; fi
 };
 
 export const resolveEnergyColor = (
-  namePt: string = '', 
-  nameEn: string = '', 
-  colorCode: string = '', 
+  namePt: string = '',
+  nameEn: string = '',
+  colorCode: string = '',
   cardNum: string = ''
 ): string => {
   const normPt = (namePt || '').toLowerCase();
@@ -249,8 +253,8 @@ export const isBasicEnergyCard = (
     return true;
   }
 
-  if ((sCode === 'SUM' || sCode === 'SM1') && ['164','165','166','167','168','169','170','171','172'].includes(cNum)) return true;
-  if ((sCode === 'SSH' || sCode === 'SWSH1') && ['189','190','191','192','193','194','195','196'].includes(cNum)) return true;
+  if ((sCode === 'SUM' || sCode === 'SM1') && ['164', '165', '166', '167', '168', '169', '170', '171', '172'].includes(cNum)) return true;
+  if ((sCode === 'SSH' || sCode === 'SWSH1') && ['189', '190', '191', '192', '193', '194', '195', '196'].includes(cNum)) return true;
 
   return false;
 };
@@ -539,6 +543,40 @@ function getCardLegacyKey(c: { id?: string; set_code?: string; card_number?: str
   return c.id || '';
 }
 
+function isLocalDirtyFlagSet(): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    return localStorage.getItem(LOCAL_DIRTY_FLAG_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function clearLocalSyncOutbox() {
+  try {
+    if (typeof window === 'undefined') return;
+    localStorage.removeItem(LOCAL_ADDED_CARDS_KEY);
+    localStorage.removeItem(LOCAL_DELETED_CARDS_KEY);
+    localStorage.removeItem(LOCAL_CARD_META_KEY);
+    localStorage.removeItem(LOCAL_DIRTY_FLAG_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function pruneDeletedCardsMap(map: Record<string, string>): Record<string, string> {
+  const cutoff = Date.now() - 90 * 24 * 60 * 60 * 1000;
+  const entries = Object.entries(map)
+    .filter(([, ts]) => {
+      if (typeof ts !== 'string') return false;
+      const ms = new Date(ts).getTime();
+      return !isNaN(ms) && ms >= cutoff;
+    })
+    .sort((a, b) => (b[1] > a[1] ? 1 : -1))
+    .slice(0, 300);
+  return Object.fromEntries(entries);
+}
+
 function loadLocalAddedCardsMap(): Record<string, Card> {
   try {
     if (typeof window === 'undefined') return {};
@@ -561,7 +599,8 @@ function saveLocalAddedCard(card: Card) {
     const deleted = loadLocalDeletedCardsMap();
     const legacyKey = getCardLegacyKey(card);
     let delChanged = false;
-    for (const k of [key, legacyKey, card.id]) {
+    const keysToClear = legacyKey === key ? [key, card.id] : [key, card.id];
+    for (const k of keysToClear) {
       if (k && deleted[k]) {
         delete deleted[k];
         delChanged = true;
@@ -576,7 +615,7 @@ function saveLocalAddedCard(card: Card) {
   }
 }
 
-function loadLocalDeletedCardsMap(): Record<string, boolean> {
+function loadLocalDeletedCardsMap(): Record<string, string | boolean> {
   try {
     if (typeof window === 'undefined') return {};
     const raw = localStorage.getItem(LOCAL_DELETED_CARDS_KEY);
@@ -586,20 +625,40 @@ function loadLocalDeletedCardsMap(): Record<string, boolean> {
   }
 }
 
-function markLocalCardDeleted(card: Card) {
+function getEffectivePendingDeletedTimestamp(
+  deletedMap: Record<string, string | boolean>,
+  keys: (string | undefined)[],
+  isDirty: boolean
+): string | null {
+  let latest: string | null = null;
+  for (const k of keys) {
+    if (!k) continue;
+    const val = deletedMap[k];
+    if (typeof val === 'string' && val.length > 0) {
+      if (!latest || val > latest) latest = val;
+    } else if (val === true && isDirty) {
+      // Legacy boolean marker from older app version: only honor when device actually has dirty changes
+      if (!latest) latest = new Date().toISOString();
+    }
+  }
+  return latest;
+}
+
+function markLocalCardDeleted(card: Card, deletedAtIso?: string) {
   try {
     if (typeof window === 'undefined') return;
+    const nowIso = deletedAtIso || new Date().toISOString();
     const deleted = loadLocalDeletedCardsMap();
     const canonicalKey = getCardCanonicalKey(card);
     const legacyKey = getCardLegacyKey(card);
-    if (canonicalKey) deleted[canonicalKey] = true;
-    if (legacyKey) deleted[legacyKey] = true;
-    if (card.id) deleted[card.id] = true;
+    if (canonicalKey) deleted[canonicalKey] = nowIso;
+    if (legacyKey && legacyKey === canonicalKey) deleted[legacyKey] = nowIso;
+    if (card.id) deleted[card.id] = nowIso;
     localStorage.setItem(LOCAL_DELETED_CARDS_KEY, JSON.stringify(deleted));
 
     const added = loadLocalAddedCardsMap();
     let changed = false;
-    for (const k of [canonicalKey, legacyKey, card.id]) {
+    for (const k of [canonicalKey, card.id]) {
       if (k && added[k]) {
         delete added[k];
         changed = true;
@@ -633,7 +692,6 @@ function saveLocalCardMeta(
     const map = loadLocalCardMetaMap();
     const now = patch.updated_at || new Date().toISOString();
     const canonicalKey = getCardCanonicalKey(card);
-    const legacyKey = getCardLegacyKey(card);
     const idKey = card.id || '';
 
     const updateKey = (k: string) => {
@@ -646,9 +704,6 @@ function saveLocalCardMeta(
     };
 
     updateKey(canonicalKey);
-    if (legacyKey && legacyKey !== canonicalKey) {
-      updateKey(legacyKey);
-    }
     if (idKey && idKey !== canonicalKey) {
       updateKey(idKey);
     }
@@ -691,7 +746,7 @@ const normalizeCards = (rawCards: Card[], applyLocalMeta: boolean = true): Card[
     // Determine standard category using National Dex species verification
     const hasPokemonMatch = matchPokemonIdsByName(c.name_en, c.name_pt).length > 0;
     let category: 'Pokémon' | 'Trainer' | 'Energy' = 'Pokémon';
-    
+
     if (isKnownEnergy(c.name_pt, c.name_en, c.set_code, c.color_code, c.card_number)) {
       category = 'Energy';
     } else if (!hasPokemonMatch) {
@@ -843,11 +898,16 @@ const normalizeCards = (rawCards: Card[], applyLocalMeta: boolean = true): Card[
     return deduped;
   }
 
-  // Merge in any locally added cards that were not in rawCards (e.g. when rawCards comes from an older Firestore snapshot)
+  // Apply only genuine pending local outbox changes on top of initial localStorage state
+  const isDirty = isLocalDirtyFlagSet();
   const deletedMap = loadLocalDeletedCardsMap();
   deduped = deduped.filter(c => {
     const cKey = getCardCanonicalKey(c);
-    return !deletedMap[cKey] && !deletedMap[c.id];
+    const pendingDelTs = getEffectivePendingDeletedTimestamp(deletedMap, [cKey, c.id], isDirty);
+    if (!pendingDelTs) return true;
+    const cardTime = c.updated_at ? (new Date(c.updated_at).getTime() || 0) : 0;
+    const delTime = new Date(pendingDelTs).getTime() || 0;
+    return cardTime > delTime;
   });
 
   const localAddedMap = loadLocalAddedCardsMap();
@@ -859,7 +919,12 @@ const normalizeCards = (rawCards: Card[], applyLocalMeta: boolean = true): Card[
   for (const addedCard of Object.values(localAddedMap)) {
     if (!addedCard) continue;
     const aKey = getCardCanonicalKey(addedCard);
-    if (deletedMap[aKey] || deletedMap[addedCard.id]) continue;
+    const pendingDelTs = getEffectivePendingDeletedTimestamp(deletedMap, [aKey, addedCard.id], isDirty);
+    if (pendingDelTs) {
+      const addedTime = addedCard.updated_at ? (new Date(addedCard.updated_at).getTime() || 0) : 0;
+      const delTime = new Date(pendingDelTs).getTime() || 0;
+      if (delTime >= addedTime) continue;
+    }
     if (!existingKeys.has(aKey) && !existingKeys.has(addedCard.id)) {
       deduped.unshift(addedCard);
       existingKeys.add(aKey);
@@ -868,18 +933,20 @@ const normalizeCards = (rawCards: Card[], applyLocalMeta: boolean = true): Card[
   }
 
   const localMetaMap = loadLocalCardMetaMap();
-  let metaUpdatedFromCloud = false;
 
   const merged = deduped.map((c) => {
     const canonicalKey = getCardCanonicalKey(c);
     const legacyKey = getCardLegacyKey(c);
-    const meta = localMetaMap[canonicalKey] || localMetaMap[c.id] || localMetaMap[legacyKey];
+    const meta =
+      localMetaMap[canonicalKey] ||
+      localMetaMap[c.id] ||
+      (legacyKey === canonicalKey ? localMetaMap[legacyKey] : undefined);
 
     if (meta && meta.updated_at) {
       const metaTime = new Date(meta.updated_at).getTime() || 0;
       const cardTime = c.updated_at ? (new Date(c.updated_at).getTime() || 0) : 0;
 
-      if (metaTime >= cardTime) {
+      if (metaTime > cardTime) {
         const nextCard: Card = {
           ...c,
           updated_at: meta.updated_at
@@ -911,41 +978,199 @@ const normalizeCards = (rawCards: Card[], applyLocalMeta: boolean = true): Card[
       }
     }
 
-    // If cloud card has price, is_deck_card or is_collection and is newer than localMeta, persist to localMeta
-    if (c.price !== undefined || c.is_deck_card !== undefined || c.is_collection !== undefined || c.updated_at) {
-      const entry: LocalCardMeta = {
-        ...(meta || {}),
-        price: c.price !== undefined ? c.price : meta?.price,
-        price_updated_at: c.price_updated_at || meta?.price_updated_at,
-        is_deck_card: c.is_deck_card !== undefined ? c.is_deck_card : meta?.is_deck_card,
-        is_collection: c.is_collection !== undefined ? c.is_collection : meta?.is_collection,
-        updated_at: c.updated_at || meta?.updated_at || new Date().toISOString()
+    return c;
+  });
+
+  return merged;
+};
+
+/**
+ * Safely merges authoritative Cloud Firestore cards + cloud tombstones with any
+ * unsynced local pending outbox operations (additions, edits, deletions).
+ * Prevents stale devices from overwriting newer cloud state while ensuring
+ * genuine local-only changes (e.g. offline edits or pre-upgrade additions) are preserved and pushed.
+ */
+function mergeCloudCardsWithLocalPending(
+  rawCloudCards: Card[],
+  rawCloudDeletedCards: Record<string, string> | undefined,
+  options?: { ignoreLocalOutbox?: boolean }
+): {
+  mergedCards: Card[];
+  mergedDeletedCards: Record<string, string>;
+  needsPushBack: boolean;
+} {
+  const cloudDeletedMap: Record<string, string> = {};
+  if (rawCloudDeletedCards && typeof rawCloudDeletedCards === 'object') {
+    for (const [k, v] of Object.entries(rawCloudDeletedCards)) {
+      if (typeof v === 'string' && v.length > 0) {
+        cloudDeletedMap[k] = v;
+      }
+    }
+  }
+
+  // Always normalize cloud cards without applying stale localStorage caches first
+  let merged = normalizeCards(rawCloudCards, false);
+
+  if (options?.ignoreLocalOutbox) {
+    return {
+      mergedCards: merged,
+      mergedDeletedCards: pruneDeletedCardsMap(cloudDeletedMap),
+      needsPushBack: false
+    };
+  }
+
+  const isDirty = isLocalDirtyFlagSet();
+  const localDeletedMap = loadLocalDeletedCardsMap();
+  const localAddedMap = loadLocalAddedCardsMap();
+  const localMetaMap = loadLocalCardMetaMap();
+
+  const mergedDeletedCards: Record<string, string> = { ...cloudDeletedMap };
+  let needsPushBack = false;
+
+  // 1. Apply genuinely pending local deletions
+  merged = merged.filter((c) => {
+    const cKey = getCardCanonicalKey(c);
+    const pendingDelTs = getEffectivePendingDeletedTimestamp(localDeletedMap, [cKey, c.id], isDirty);
+    if (!pendingDelTs) return true;
+
+    const delTime = new Date(pendingDelTs).getTime() || 0;
+    const cardTime = c.updated_at ? (new Date(c.updated_at).getTime() || 0) : 0;
+    if (delTime >= cardTime) {
+      if (cKey) mergedDeletedCards[cKey] = pendingDelTs;
+      if (c.id) mergedDeletedCards[c.id] = pendingDelTs;
+      needsPushBack = true;
+      return false;
+    }
+    return true;
+  });
+
+  // 2. Apply strictly newer pending local metadata edits (quantity, price, main card & collection toggles)
+  merged = merged.map((c) => {
+    const cKey = getCardCanonicalKey(c);
+    const legacyKey = getCardLegacyKey(c);
+    const meta =
+      localMetaMap[cKey] ||
+      localMetaMap[c.id] ||
+      (legacyKey === cKey ? localMetaMap[legacyKey] : undefined);
+
+    if (!meta || !meta.updated_at) return c;
+
+    const metaTime = new Date(meta.updated_at).getTime() || 0;
+    const cardTime = c.updated_at ? (new Date(c.updated_at).getTime() || 0) : 0;
+
+    if (metaTime > cardTime) {
+      const nextCard: Card = {
+        ...c,
+        updated_at: meta.updated_at
       };
-      if (canonicalKey) localMetaMap[canonicalKey] = entry;
-      if (c.id) localMetaMap[c.id] = entry;
-      metaUpdatedFromCloud = true;
+      let changed = false;
+
+      if (meta.price !== undefined) {
+        if (meta.price === null && nextCard.price !== undefined) {
+          delete nextCard.price;
+          changed = true;
+        } else if (meta.price !== null && nextCard.price !== meta.price) {
+          nextCard.price = meta.price;
+          changed = true;
+        }
+      }
+      if (meta.price_updated_at !== undefined) {
+        if (meta.price_updated_at === null && nextCard.price_updated_at !== undefined) {
+          delete nextCard.price_updated_at;
+          changed = true;
+        } else if (meta.price_updated_at !== null && nextCard.price_updated_at !== meta.price_updated_at) {
+          nextCard.price_updated_at = meta.price_updated_at;
+          changed = true;
+        }
+      }
+      if (meta.is_deck_card !== undefined && Boolean(nextCard.is_deck_card) !== Boolean(meta.is_deck_card)) {
+        nextCard.is_deck_card = meta.is_deck_card;
+        changed = true;
+      }
+      if (meta.is_collection !== undefined && Boolean(nextCard.is_collection) !== Boolean(meta.is_collection)) {
+        nextCard.is_collection = meta.is_collection;
+        changed = true;
+      }
+      if (meta.quantity !== undefined && nextCard.quantity !== meta.quantity) {
+        nextCard.quantity = meta.quantity;
+        changed = true;
+      }
+
+      if (changed) {
+        needsPushBack = true;
+        return nextCard;
+      }
     }
 
     return c;
   });
 
-  if (metaUpdatedFromCloud) {
-    try {
-      localStorage.setItem(LOCAL_CARD_META_KEY, JSON.stringify(localMetaMap));
-    } catch {
-      // ignore
+  // 3. Merge pending locally added/updated cards (unless beaten by a newer cloud deletion tombstone)
+  const indexByKey = new Map<string, number>();
+  merged.forEach((c, idx) => {
+    const cKey = getCardCanonicalKey(c);
+    if (cKey) indexByKey.set(cKey, idx);
+    if (c.id) indexByKey.set(c.id, idx);
+  });
+
+  const additionsToPrepend: Card[] = [];
+
+  for (const rawAdded of Object.values(localAddedMap)) {
+    if (!rawAdded) continue;
+    const [addedCard] = normalizeCards([rawAdded], false);
+    if (!addedCard) continue;
+
+    const aKey = getCardCanonicalKey(addedCard);
+    const addedTime = addedCard.updated_at ? (new Date(addedCard.updated_at).getTime() || 0) : 0;
+
+    // If deleted locally after being added, skip
+    const pendingDelTs = getEffectivePendingDeletedTimestamp(localDeletedMap, [aKey, addedCard.id], isDirty);
+    if (pendingDelTs && (new Date(pendingDelTs).getTime() || 0) >= addedTime) {
+      continue;
+    }
+
+    // If deleted on another device AFTER this card was added, respect the cloud deletion tombstone
+    const cloudDelTs = cloudDeletedMap[aKey] || (addedCard.id ? cloudDeletedMap[addedCard.id] : undefined);
+    if (cloudDelTs && (new Date(cloudDelTs).getTime() || 0) >= addedTime) {
+      continue;
+    }
+
+    const existingIdx = indexByKey.get(aKey) ?? (addedCard.id ? indexByKey.get(addedCard.id) : undefined);
+    if (existingIdx !== undefined) {
+      const cloudCard = merged[existingIdx];
+      const cloudTime = cloudCard.updated_at ? (new Date(cloudCard.updated_at).getTime() || 0) : 0;
+      if (addedTime > cloudTime) {
+        merged[existingIdx] = { ...cloudCard, ...addedCard };
+        needsPushBack = true;
+      }
+    } else {
+      additionsToPrepend.push(addedCard);
+      if (aKey) indexByKey.set(aKey, -1);
+      if (addedCard.id) indexByKey.set(addedCard.id, -1);
+      // Clear any older tombstone since this card was re-added
+      if (aKey && mergedDeletedCards[aKey]) delete mergedDeletedCards[aKey];
+      if (addedCard.id && mergedDeletedCards[addedCard.id]) delete mergedDeletedCards[addedCard.id];
+      needsPushBack = true;
     }
   }
 
-  return merged;
-};
+  if (additionsToPrepend.length > 0) {
+    merged = [...additionsToPrepend, ...merged];
+  }
+
+  return {
+    mergedCards: merged,
+    mergedDeletedCards: pruneDeletedCardsMap(mergedDeletedCards),
+    needsPushBack
+  };
+}
 
 const CollectionContext = createContext<CollectionContextType | undefined>(undefined);
 
 export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, isAllowed, guestShareToken } = useAuth();
   const isReadOnly = Boolean(guestShareToken);
-  
+
   const [cards, setCards] = useState<Card[]>(() => {
     const saved = localStorage.getItem('pokedex_tcg_cards');
     const parsed = saved ? JSON.parse(saved) : (initialCards as Card[]);
@@ -982,10 +1207,40 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   });
   const [syncing, setSyncing] = useState<boolean>(false);
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>('idle');
+  const [syncError, setSyncError] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [isInitializedFromCloud, setIsInitializedFromCloud] = useState<boolean>(false);
+  const [localMutationVersion, setLocalMutationVersion] = useState<number>(0);
   const [toastNotification, setToastNotification] = useState<ToastNotification | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Sync coordination refs (prevent stale closures & echo loops across devices/PWA)
+  const clientIdRef = useRef<string>(`client-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`);
+  const cardsRef = useRef<Card[]>(cards);
+  const decksRef = useRef<Deck[]>(decks);
+  const notesRef = useRef<Record<string, string>>(notes);
+  const selectedCardRef = useRef<Card | null>(selectedCard);
+  const deletedCardsRef = useRef<Record<string, string>>({});
+  const isInitializedFromCloudRef = useRef<boolean>(false);
+  const isWritingToCloudRef = useRef<boolean>(false);
+  const lastResumeRefreshRef = useRef<number>(0);
+
+  cardsRef.current = cards;
+  decksRef.current = decks;
+  notesRef.current = notes;
+  selectedCardRef.current = selectedCard;
+  isInitializedFromCloudRef.current = isInitializedFromCloud;
+
+  const markLocalMutation = useCallback(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(LOCAL_DIRTY_FLAG_KEY, 'true');
+      }
+    } catch {
+      // ignore
+    }
+    setLocalMutationVersion(v => v + 1);
+  }, []);
 
   const showToast = useCallback((message: string, subMessage?: string, type: 'success' | 'info' = 'success') => {
     if (toastTimerRef.current) {
@@ -1014,6 +1269,8 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [sharedCollectionError, setSharedCollectionError] = useState<boolean>(false);
   const [activeShareToken, setActiveShareToken] = useState<string | null>(null);
   const [isManagingShare, setIsManagingShare] = useState<boolean>(false);
+  const activeShareTokenRef = useRef<string | null>(activeShareToken);
+  activeShareTokenRef.current = activeShareToken;
 
   // Dynamic TCG Sets metadata sync state
   const [isSyncingSets, setIsSyncingSets] = useState<boolean>(false);
@@ -1122,7 +1379,87 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     localStorage.setItem('pokedex_tcg_notes', JSON.stringify(notes));
   }, [notes, isReadOnly]);
 
-  // Load shared collection when visiting via ?share=TOKEN
+  // Apply an authoritative Firestore document to local state safely (merging only pending local outbox changes)
+  const applyCloudDocument = useCallback((
+    data: Record<string, any>,
+    options?: { ignoreLocalOutbox?: boolean }
+  ): { mergedCards: Card[]; mergedDeletedCards: Record<string, string>; needsPushBack: boolean } => {
+    let nextCards: Card[] = cardsRef.current;
+    let mergedDeletedCards: Record<string, string> = { ...deletedCardsRef.current };
+    let needsPushBack = false;
+
+    if (data.cards && Array.isArray(data.cards) && data.cards.length > 0) {
+      const mergeResult = mergeCloudCardsWithLocalPending(
+        data.cards as Card[],
+        data.deletedCards as Record<string, string> | undefined,
+        options
+      );
+      nextCards = mergeResult.mergedCards;
+      mergedDeletedCards = mergeResult.mergedDeletedCards;
+      needsPushBack = mergeResult.needsPushBack;
+
+      cardsRef.current = nextCards;
+      setCards(nextCards);
+
+      // Keep currently opened CardDetailModal in sync with cloud updates
+      if (selectedCardRef.current) {
+        const currentSelected = selectedCardRef.current;
+        const currentKey = getCardCanonicalKey(currentSelected);
+        const updatedMatch = nextCards.find(
+          (c) => c.id === currentSelected.id || (currentKey && getCardCanonicalKey(c) === currentKey)
+        );
+        if (updatedMatch) {
+          selectedCardRef.current = updatedMatch;
+          setSelectedCard(updatedMatch);
+        }
+      }
+    } else if (data.quantities) {
+      nextCards = normalizeCards(
+        cardsRef.current.map((c) => ({
+          ...c,
+          quantity: data.quantities[c.id] !== undefined ? data.quantities[c.id] : c.quantity
+        })),
+        false
+      );
+      cardsRef.current = nextCards;
+      setCards(nextCards);
+    }
+
+    deletedCardsRef.current = mergedDeletedCards;
+
+    if (data.notes && typeof data.notes === 'object') {
+      notesRef.current = data.notes;
+      setNotes(data.notes);
+    }
+    if (data.decks && Array.isArray(data.decks)) {
+      const normalizedDecks = data.decks.map(normalizeDeck);
+      decksRef.current = normalizedDecks;
+      setDecks(normalizedDecks);
+    }
+    if ('shareToken' in data) {
+      const nextToken = data.shareToken || null;
+      activeShareTokenRef.current = nextToken;
+      setActiveShareToken(nextToken);
+    }
+
+    setLastSyncedAt(data.lastUpdated ? new Date(data.lastUpdated) : new Date());
+    setSyncStatus('synced');
+    setSyncError(null);
+
+    if (options?.ignoreLocalOutbox) {
+      clearLocalSyncOutbox();
+    } else if (needsPushBack) {
+      // Push merged pending local additions/edits/deletions up to Firestore
+      markLocalMutation();
+    } else if (!isLocalDirtyFlagSet()) {
+      // Cloud and local are cleanly aligned — remove any stale legacy outbox entries
+      clearLocalSyncOutbox();
+    }
+
+    return { mergedCards: nextCards, mergedDeletedCards, needsPushBack };
+  }, [markLocalMutation]);
+
+  // Load & subscribe in real time to shared collection when visiting via ?share=TOKEN
   useEffect(() => {
     if (!guestShareToken) {
       setSharedOwnerName(null);
@@ -1131,216 +1468,275 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
 
     let isMounted = true;
+    setSyncStatus('syncing');
+    setSyncing(true);
+    setSharedCollectionError(false);
 
-    async function loadSharedData() {
-      try {
-        setSyncStatus('syncing');
-        setSyncing(true);
-        setSharedCollectionError(false);
-        const data = await loadSharedCollectionFromFirestore(guestShareToken!);
-        if (!isMounted) return;
-
-        if (data) {
-          setSharedOwnerName(data.ownerName || 'Treinador Pokémon');
-          if (data.cards && Array.isArray(data.cards) && data.cards.length > 0) {
-            setCards(normalizeCards(data.cards, false));
-          } else if (data.quantities) {
-            const baseCards = normalizeCards(initialCards as Card[], false);
-            setCards(baseCards.map(c => ({
-              ...c,
-              quantity: data.quantities[c.id] !== undefined ? data.quantities[c.id] : c.quantity
-            })));
-          }
-          if (data.notes) setNotes(data.notes);
-          if (data.decks && Array.isArray(data.decks)) setDecks(data.decks.map(normalizeDeck));
-          setLastSyncedAt(data.lastUpdated ? new Date(data.lastUpdated) : new Date());
-          setSyncStatus('synced');
-        } else {
-          setSharedCollectionError(true);
-          setSyncStatus('error');
+    const applySharedData = (data: Record<string, any> | null) => {
+      if (!isMounted) return;
+      if (data) {
+        setSharedOwnerName(data.ownerName || 'Treinador Pokémon');
+        if (data.cards && Array.isArray(data.cards) && data.cards.length > 0) {
+          const normalized = normalizeCards(data.cards, false);
+          cardsRef.current = normalized;
+          setCards(normalized);
+        } else if (data.quantities) {
+          const baseCards = normalizeCards(initialCards as Card[], false);
+          const mapped = baseCards.map(c => ({
+            ...c,
+            quantity: data.quantities[c.id] !== undefined ? data.quantities[c.id] : c.quantity
+          }));
+          cardsRef.current = mapped;
+          setCards(mapped);
         }
-      } catch (err) {
+        if (data.notes) setNotes(data.notes);
+        if (data.decks && Array.isArray(data.decks)) setDecks(data.decks.map(normalizeDeck));
+        setLastSyncedAt(data.lastUpdated ? new Date(data.lastUpdated) : new Date());
+        setSyncStatus('synced');
+        setSyncError(null);
+      } else {
+        setSharedCollectionError(true);
+        setSyncStatus('error');
+      }
+      setSyncing(false);
+    };
+
+    loadSharedCollectionFromFirestore(guestShareToken)
+      .then(applySharedData)
+      .catch((err) => {
         console.error('Error loading shared collection:', err);
         if (isMounted) {
           setSharedCollectionError(true);
           setSyncStatus('error');
-        }
-      } finally {
-        if (isMounted) {
+          setSyncError(err?.message || 'Erro ao carregar coleção compartilhada');
           setSyncing(false);
         }
-      }
-    }
+      });
 
-    loadSharedData();
+    const unsubscribe = subscribeSharedCollectionFromFirestore(
+      guestShareToken,
+      (data) => applySharedData(data),
+      (err) => {
+        if (isMounted) {
+          setSyncStatus('error');
+          setSyncError(err?.message || 'Erro na assinatura em tempo real');
+        }
+      }
+    );
 
     return () => {
       isMounted = false;
+      unsubscribe();
     };
   }, [guestShareToken]);
 
-  // Load from Firestore on authenticated owner login (when not in guestShareToken mode)
+  // Real-time Firestore sync + authoritative initial server load + PWA foreground resume refresh
   useEffect(() => {
     if (guestShareToken || !user?.uid || !isAllowed) {
       setIsInitializedFromCloud(false);
+      isInitializedFromCloudRef.current = false;
       return;
     }
 
     let isMounted = true;
+    const uid = user.uid;
 
-    async function loadCloudData() {
+    async function loadCloudDataFromServer(isInitialBoot: boolean) {
       try {
-        setSyncStatus('syncing');
-        setSyncing(true);
-        const data = await loadUserCollectionFromFirestore(user!.uid);
-        
+        if (isInitialBoot) {
+          setSyncStatus('syncing');
+          setSyncing(true);
+        }
+        const data = await loadUserCollectionFromFirestore(uid, { fromServer: true });
         if (!isMounted) return;
 
         if (data) {
-          if (data.cards && Array.isArray(data.cards) && data.cards.length > 0) {
-            // Merge cloud cards with any newer in-session or localStorage edits
-            setCards(prev => {
-              const prevByKey = new Map<string, Card>();
-              for (const p of prev) {
-                prevByKey.set(getCardCanonicalKey(p), p);
-                if (p.id) prevByKey.set(p.id, p);
-              }
-
-              const cloudKeys = new Set<string>();
-              const normalizedCloud = normalizeCards(data.cards, true).map(cloudCard => {
-                const cKey = getCardCanonicalKey(cloudCard);
-                cloudKeys.add(cKey);
-                if (cloudCard.id) cloudKeys.add(cloudCard.id);
-
-                const localMatch = prevByKey.get(cKey) || prevByKey.get(cloudCard.id);
-                if (!localMatch) return cloudCard;
-
-                const localTime = localMatch.updated_at ? (new Date(localMatch.updated_at).getTime() || 0) : 0;
-                const cloudTime = cloudCard.updated_at ? (new Date(cloudCard.updated_at).getTime() || 0) : 0;
-
-                if (localTime > cloudTime) {
-                  const mergedCard: Card = {
-                    ...cloudCard,
-                    is_deck_card: localMatch.is_deck_card,
-                    is_collection: localMatch.is_collection,
-                    quantity: localMatch.quantity,
-                    updated_at: localMatch.updated_at
-                  };
-                  if (localMatch.price !== undefined && localMatch.price !== null) {
-                    mergedCard.price = localMatch.price;
-                  } else {
-                    delete mergedCard.price;
-                  }
-                  if (localMatch.price_updated_at) {
-                    mergedCard.price_updated_at = localMatch.price_updated_at;
-                  } else {
-                    delete mergedCard.price_updated_at;
-                  }
-                  return mergedCard;
-                }
-                return cloudCard;
-              });
-
-              // Preserve any cards present in local `prev` that were not yet in Firestore `data.cards`
-              const deletedMap = loadLocalDeletedCardsMap();
-              const localOnlyCards: Card[] = [];
-              for (const localCard of prev) {
-                const lKey = getCardCanonicalKey(localCard);
-                if (deletedMap[lKey] || deletedMap[localCard.id]) continue;
-                if (!cloudKeys.has(lKey) && !cloudKeys.has(localCard.id)) {
-                  if (localCard.id?.startsWith('custom-card-') || localCard.updated_at || (localCard.quantity || 0) > 0) {
-                    localOnlyCards.push(localCard);
-                    cloudKeys.add(lKey);
-                    if (localCard.id) cloudKeys.add(localCard.id);
-                  }
-                }
-              }
-
-              return localOnlyCards.length > 0 ? [...localOnlyCards, ...normalizedCloud] : normalizedCloud;
-            });
-          } else if (data.quantities) {
-            setCards(prev => normalizeCards(prev.map(c => ({
-              ...c,
-              quantity: data.quantities[c.id] !== undefined ? data.quantities[c.id] : c.quantity
-            })), true));
-          }
-          if (data.notes) setNotes(data.notes);
-          if (data.decks && Array.isArray(data.decks)) setDecks(data.decks.map(normalizeDeck));
-          setActiveShareToken(data.shareToken || null);
-          setLastSyncedAt(data.lastUpdated ? new Date(data.lastUpdated) : new Date());
-          setSyncStatus('synced');
-        } else {
-          // New user first time: persist initial state so Firestore document is created immediately
+          applyCloudDocument(data);
+          isInitializedFromCloudRef.current = true;
+          setIsInitializedFromCloud(true);
+        } else if (isInitialBoot) {
+          // Brand-new user (document genuinely does not exist in Firestore)
           const quantities: Record<string, number> = {};
-          const normalizedInitial = normalizeCards(initialCards as Card[]);
+          const normalizedInitial = normalizeCards(initialCards as Card[], false);
           normalizedInitial.forEach((c: any) => { quantities[c.id] = c.quantity || 0; });
-          await syncUserCollectionToFirestore(user!.uid, {
-            quantities,
-            notes: {},
-            decks: initialDecks as any,
-            cards: normalizedInitial as any
-          });
+          const ownerName = user?.displayName || user?.email?.split('@')[0] || 'Treinador Pokémon';
+          isWritingToCloudRef.current = true;
+          try {
+            await syncUserCollectionToFirestore(uid, {
+              quantities,
+              notes: {},
+              decks: initialDecks as any,
+              cards: normalizedInitial as any,
+              deletedCards: {},
+              ownerName,
+              clientId: clientIdRef.current
+            });
+          } finally {
+            isWritingToCloudRef.current = false;
+          }
+          clearLocalSyncOutbox();
           setLastSyncedAt(new Date());
           setSyncStatus('synced');
-        }
-      } catch (err) {
-        console.error('Error loading cloud collection:', err);
-        setSyncStatus('error');
-      } finally {
-        if (isMounted) {
-          setSyncing(false);
+          setSyncError(null);
+          isInitializedFromCloudRef.current = true;
           setIsInitializedFromCloud(true);
+        }
+      } catch (err: any) {
+        console.error('Error loading cloud collection:', err);
+        if (isMounted) {
+          setSyncStatus('error');
+          setSyncError(err?.message || 'Erro ao carregar coleção do Cloud Firestore');
+        }
+        // IMPORTANT: Do NOT set isInitializedFromCloud=true on load error,
+        // so auto-sync NEVER overwrites Firestore with stale localStorage data.
+      } finally {
+        if (isMounted && isInitialBoot) {
+          setSyncing(false);
         }
       }
     }
 
-    loadCloudData();
+    loadCloudDataFromServer(true);
+
+    // Real-time listener: automatically receives updates from other devices (desktop <-> mobile PWA)
+    const unsubscribe = subscribeUserCollectionFromFirestore(
+      uid,
+      ({ exists, data, hasPendingWrites }) => {
+        if (!isMounted || !exists || !data) return;
+        // Skip local optimistic echo while this tab is actively writing
+        if (hasPendingWrites) return;
+        if (data.lastClientId === clientIdRef.current && isWritingToCloudRef.current) return;
+
+        applyCloudDocument(data);
+        if (!isInitializedFromCloudRef.current) {
+          isInitializedFromCloudRef.current = true;
+          setIsInitializedFromCloud(true);
+          setSyncing(false);
+        }
+      },
+      (err) => {
+        if (isMounted) {
+          setSyncStatus('error');
+          setSyncError(err?.message || 'Erro na sincronização em tempo real');
+        }
+      }
+    );
+
+    // PWA & mobile browser resume handlers: force server refresh when app wakes up from background
+    const handleResumeRefresh = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastResumeRefreshRef.current < 2000) return;
+      lastResumeRefreshRef.current = now;
+      loadCloudDataFromServer(false);
+    };
+
+    const handleOnline = () => {
+      lastResumeRefreshRef.current = Date.now();
+      loadCloudDataFromServer(false).then(() => {
+        if (isMounted && isInitializedFromCloudRef.current && isLocalDirtyFlagSet()) {
+          setLocalMutationVersion(v => v + 1);
+        }
+      });
+    };
+
+    document.addEventListener('visibilitychange', handleResumeRefresh);
+    window.addEventListener('focus', handleResumeRefresh);
+    window.addEventListener('pageshow', handleResumeRefresh);
+    window.addEventListener('online', handleOnline);
+
+    // Periodic safety refresh (45s) while visible so mobile PWAs self-sync even if OS suspends WebSockets
+    const safetyInterval = setInterval(() => {
+      if (!isMounted || document.visibilityState === 'hidden' || isWritingToCloudRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      loadCloudDataFromServer(false).then(() => {
+        if (isMounted && isInitializedFromCloudRef.current && isLocalDirtyFlagSet()) {
+          setLocalMutationVersion(v => v + 1);
+        }
+      });
+    }, 45000);
 
     return () => {
       isMounted = false;
+      unsubscribe();
+      clearInterval(safetyInterval);
+      document.removeEventListener('visibilitychange', handleResumeRefresh);
+      window.removeEventListener('focus', handleResumeRefresh);
+      window.removeEventListener('pageshow', handleResumeRefresh);
+      window.removeEventListener('online', handleOnline);
     };
-  }, [user?.uid, isAllowed, guestShareToken]);
+  }, [user?.uid, user?.displayName, user?.email, isAllowed, guestShareToken, applyCloudDocument]);
 
-  // Continuous Automatic Debounced Sync to Firestore (Real-Time Background Sync)
+  // Automatic self-healing retry whenever syncStatus === 'error' (zero user clicks required)
   useEffect(() => {
-    if (isReadOnly || !isInitializedFromCloud || !user?.uid || !isAllowed) return;
+    if (isReadOnly || !user?.uid || !isAllowed || syncStatus !== 'error') return;
+
+    const retryTimer = setInterval(async () => {
+      if (document.visibilityState === 'hidden' || isWritingToCloudRef.current) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+
+      try {
+        const data = await loadUserCollectionFromFirestore(user.uid, { fromServer: true });
+        if (data) {
+          applyCloudDocument(data);
+          isInitializedFromCloudRef.current = true;
+          setIsInitializedFromCloud(true);
+        }
+        if (isInitializedFromCloudRef.current && isLocalDirtyFlagSet()) {
+          setLocalMutationVersion(v => v + 1);
+        }
+      } catch {
+        // Keep error state and retry on next interval
+      }
+    }, 10000);
+
+    return () => clearInterval(retryTimer);
+  }, [syncStatus, isReadOnly, user?.uid, isAllowed, applyCloudDocument]);
+
+  // Debounced Push Sync to Firestore — ONLY fires on explicit local mutations (never on passive cloud loads)
+  useEffect(() => {
+    if (isReadOnly || !isInitializedFromCloud || !user?.uid || !isAllowed || localMutationVersion === 0) return;
 
     setSyncStatus('syncing');
     setSyncing(true);
 
     const timer = setTimeout(async () => {
+      isWritingToCloudRef.current = true;
       try {
+        const currentCards = cardsRef.current;
         const quantities: Record<string, number> = {};
-        cards.forEach(c => { quantities[c.id] = c.quantity; });
+        currentCards.forEach(c => { quantities[c.id] = c.quantity; });
         const ownerName = user.displayName || user.email?.split('@')[0] || 'Treinador Pokémon';
-        
+
         await syncUserCollectionToFirestore(user.uid, {
           quantities,
-          notes,
-          decks,
-          cards,
-          shareToken: activeShareToken,
-          ownerName
+          notes: notesRef.current,
+          decks: decksRef.current,
+          cards: currentCards,
+          deletedCards: pruneDeletedCardsMap(deletedCardsRef.current),
+          shareToken: activeShareTokenRef.current,
+          ownerName,
+          clientId: clientIdRef.current
         });
 
-        try {
-          localStorage.removeItem(LOCAL_DIRTY_FLAG_KEY);
-        } catch {
-          // ignore
-        }
+        clearLocalSyncOutbox();
 
         setSyncStatus('synced');
+        setSyncError(null);
         setSyncing(false);
         setLastSyncedAt(new Date());
-      } catch (err) {
+      } catch (err: any) {
         console.error('Auto-sync to Firestore error:', err);
         setSyncStatus('error');
+        setSyncError(err?.message || 'Erro ao enviar alterações para o Cloud Firestore');
         setSyncing(false);
+      } finally {
+        isWritingToCloudRef.current = false;
       }
     }, 350);
 
     return () => clearTimeout(timer);
-  }, [cards, notes, decks, isInitializedFromCloud, user?.uid, user?.displayName, user?.email, isAllowed, isReadOnly, activeShareToken]);
+  }, [localMutationVersion, isInitializedFromCloud, user?.uid, user?.displayName, user?.email, isAllowed, isReadOnly]);
 
   const setMuted = (muted: boolean) => {
     setIsMuted(muted);
@@ -1368,6 +1764,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (selectedCard && selectedCard.id === cardId) {
       setSelectedCard(prev => prev ? { ...prev, quantity: Math.max(0, prev.quantity + delta), updated_at: nowIso } : null);
     }
+    markLocalMutation();
   };
 
   const toggleCardCollection = (cardId: string): { nextInCollection: boolean; removedMain: boolean } | null => {
@@ -1415,6 +1812,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       } : null);
     }
 
+    markLocalMutation();
     return { nextInCollection, removedMain };
   };
 
@@ -1424,6 +1822,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       ...prev,
       [cardId]: note
     }));
+    markLocalMutation();
   };
 
   const addNewCard = (cardData: Partial<Card>): Card & { isDuplicate?: boolean } => {
@@ -1447,11 +1846,15 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         ...existingCard,
         quantity: nextQuantity,
         is_foil: existingCard.is_foil || !!cardData.is_foil,
-        image_url: (cardData.image_url && !existingCard.image_url) 
-          ? cardData.image_url 
+        image_url: (cardData.image_url && !existingCard.image_url)
+          ? cardData.image_url
           : existingCard.image_url,
         updated_at: nowIso
       };
+
+      const updatedKey = getCardCanonicalKey(updatedCard);
+      if (updatedKey && deletedCardsRef.current[updatedKey]) delete deletedCardsRef.current[updatedKey];
+      if (updatedCard.id && deletedCardsRef.current[updatedCard.id]) delete deletedCardsRef.current[updatedCard.id];
 
       saveLocalCardMeta(updatedCard, { quantity: nextQuantity, updated_at: nowIso });
       saveLocalAddedCard(updatedCard);
@@ -1461,6 +1864,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setSelectedCard(updatedCard);
       }
 
+      markLocalMutation();
       soundEffects.playSuccess();
 
       return {
@@ -1472,7 +1876,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const nowIso = new Date().toISOString();
     const newId = `custom-card-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
     const colorInfo = COLOR_MAP[cardData.color_code || ''] || COLOR_MAP[''];
-    
+
     const newCard: Card = {
       id: newId,
       name_pt: cardData.name_pt || 'New Card',
@@ -1509,9 +1913,14 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
     soundEffects.playScan();
 
+    const newKey = getCardCanonicalKey(newCard);
+    if (newKey && deletedCardsRef.current[newKey]) delete deletedCardsRef.current[newKey];
+    if (newCard.id && deletedCardsRef.current[newCard.id]) delete deletedCardsRef.current[newCard.id];
+
     saveLocalCardMeta(newCard, { quantity: qtyToAdd, updated_at: nowIso });
     saveLocalAddedCard(newCard);
     setCards(prev => [newCard, ...prev]);
+    markLocalMutation();
 
     if (newCard.set_code) {
       const addedToCatalog = ensureSetInCatalog(newCard.set_code, newCard.set_pt || newCard.set_en);
@@ -1591,21 +2000,27 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         return buildUpdatedCard(prev).nextCard;
       });
     }
+    markLocalMutation();
   };
 
   const deleteCard = (cardId: string) => {
     if (isReadOnly) return;
     soundEffects.playClick();
+    const nowIso = new Date().toISOString();
     setCards(prev => {
       const target = prev.find(c => c.id === cardId);
       if (target) {
-        markLocalCardDeleted(target);
+        markLocalCardDeleted(target, nowIso);
+        const cKey = getCardCanonicalKey(target);
+        if (cKey) deletedCardsRef.current[cKey] = nowIso;
+        if (target.id) deletedCardsRef.current[target.id] = nowIso;
       }
       return prev.filter(c => c.id !== cardId);
     });
     if (selectedCard?.id === cardId) {
       setSelectedCard(null);
     }
+    markLocalMutation();
   };
 
   const selectDeckCardForPokemon = (_pokemonId: number, cardId: string | null) => {
@@ -1647,10 +2062,11 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         };
       });
     }
+    markLocalMutation();
   };
 
   const importCardsFromCsv = (
-    csvContent: string, 
+    csvContent: string,
     deckOption?: DeckImportOption
   ): { added: number; updated: number; deckName?: string } => {
     if (isReadOnly) return { added: 0, updated: 0 };
@@ -1685,9 +2101,9 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       return parts;
     };
 
-    const targetDeckId = 
-      deckOption?.mode === 'new' 
-        ? `deck-${Date.now()}` 
+    const targetDeckId =
+      deckOption?.mode === 'new'
+        ? `deck-${Date.now()}`
         : (deckOption?.mode === 'existing' ? deckOption.existingDeckId : undefined);
 
     for (let i = 1; i < lines.length; i++) {
@@ -1710,12 +2126,12 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const totalInSet = parts[13] || '100';
 
       const isBasicEnergy = isBasicEnergyCard(cardPt, cardEn, setCode, cardNum, color);
-      const effectiveColor = isBasicEnergy 
-        ? resolveEnergyColor(cardPt, cardEn, color, cardNum) 
+      const effectiveColor = isBasicEnergy
+        ? resolveEnergyColor(cardPt, cardEn, color, cardNum)
         : (color || 'C');
 
       const colorInfo = COLOR_MAP[effectiveColor] || COLOR_MAP[color] || COLOR_MAP[''];
-      
+
       let finalSetCode = setCode;
       let finalCardNum = cardNum;
       let finalImageUrl = getStorageCardUrl(`${setCode.toLowerCase()}_${cardNum}.png`);
@@ -1731,7 +2147,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const isTrainer = !isEnergy && (isKnownTrainer(cardPt, cardEn) || colorInfo.name === 'Trainer' || !color);
       const category: 'Pokémon' | 'Trainer' | 'Energy' = isEnergy ? 'Energy' : isTrainer ? 'Trainer' : 'Pokémon';
 
-      const section: 'pokemon' | 'trainers' | 'energies' = 
+      const section: 'pokemon' | 'trainers' | 'energies' =
         category === 'Trainer' ? 'trainers' : category === 'Energy' ? 'energies' : 'pokemon';
 
       let colorSlug = colorInfo.slug;
@@ -1770,8 +2186,9 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         const newDecks = targetDeckId && !existingCard.decks.includes(targetDeckId)
           ? [...existingCard.decks, targetDeckId]
           : existingCard.decks;
+        const nowIso = new Date().toISOString();
 
-        newCardsList[existingIndex] = {
+        const updatedCard: Card = {
           ...existingCard,
           quantity: existingCard.quantity + qty,
           card_category: category,
@@ -1779,12 +2196,17 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           color_name: colorName,
           color_bg: colorBg,
           image_url: finalImageUrl,
-          decks: newDecks
+          decks: newDecks,
+          updated_at: nowIso
         };
+        newCardsList[existingIndex] = updatedCard;
+        saveLocalCardMeta(updatedCard, { quantity: updatedCard.quantity, updated_at: nowIso });
+        saveLocalAddedCard(updatedCard);
         updated++;
       } else {
         const newCardDecks = targetDeckId ? [targetDeckId] : [];
-        newCardsList.push({
+        const nowIso = new Date().toISOString();
+        const createdCard: Card = {
           id: `imp-${finalSetCode.toLowerCase()}-${finalCardNum}-${Date.now()}-${i}`,
           name_pt: cardPt,
           name_en: cardEn,
@@ -1808,8 +2230,12 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           comment: comment,
           image_url: finalImageUrl,
           local_image: '',
-          decks: newCardDecks
-        });
+          decks: newCardDecks,
+          updated_at: nowIso
+        };
+        newCardsList.push(createdCard);
+        saveLocalCardMeta(createdCard, { quantity: qty, updated_at: nowIso });
+        saveLocalAddedCard(createdCard);
         added++;
       }
 
@@ -1895,12 +2321,13 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
 
     setCards(newCardsList);
+    markLocalMutation();
     return { added, updated, deckName: resultingDeckName };
   };
 
   const createNewDeck = (deckData: Partial<Deck>): Deck => {
     const newId = `custom-deck-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`;
-    
+
     const newDeck: Deck = {
       id: newId,
       name: deckData.name || 'New Custom Deck',
@@ -1927,6 +2354,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
     setDecks(prev => [newDeck, ...prev]);
     setSelectedDeck(newDeck);
+    markLocalMutation();
     return newDeck;
   };
 
@@ -1952,8 +2380,8 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             steps: updatedData.strategy_guide.lategame?.steps ?? d.strategy_guide.lategame.steps
           }
         } : d.strategy_guide,
-        format_slug: updatedData.format 
-          ? (updatedData.format.toLowerCase() as 'standard' | 'expanded' | 'casual') 
+        format_slug: updatedData.format
+          ? (updatedData.format.toLowerCase() as 'standard' | 'expanded' | 'casual')
           : d.format_slug
       };
       const normalized = normalizeDeck(updated);
@@ -1962,6 +2390,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
       return normalized;
     }));
+    markLocalMutation();
   };
 
   const deleteDeck = (deckId: string) => {
@@ -1971,6 +2400,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (selectedDeck?.id === deckId) {
       setSelectedDeck(decks.find(d => d.id !== deckId) || null);
     }
+    markLocalMutation();
   };
 
   const addCardToDeck = (deckId: string, card: Card, count: number = 1) => {
@@ -1982,9 +2412,9 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const existingIndex = d.cards.findIndex(item => item.name === card.name_pt || item.name === card.name_en);
       let updatedCards = [...d.cards];
 
-      const section: 'pokemon' | 'trainers' | 'energies' = 
-        card.card_category === 'Trainer' ? 'trainers' : 
-        card.card_category === 'Energy' ? 'energies' : 'pokemon';
+      const section: 'pokemon' | 'trainers' | 'energies' =
+        card.card_category === 'Trainer' ? 'trainers' :
+          card.card_category === 'Energy' ? 'energies' : 'pokemon';
 
       if (existingIndex >= 0) {
         const currentCount = updatedCards[existingIndex].count;
@@ -2014,6 +2444,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
       return updated;
     }));
+    markLocalMutation();
   };
 
   const removeCardFromDeck = (deckId: string, cardName: string) => {
@@ -2034,32 +2465,148 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
       return updated;
     }));
+    markLocalMutation();
   };
 
+  /**
+   * Bidirectional safe sync:
+   * 1) Pulls the latest document directly from the Firestore server.
+   * 2) Merges any unsynced local pending additions/edits/deletions on top of cloud truth.
+   * 3) Only pushes back to Firestore if local device actually had pending changes (or doc didn't exist),
+   *    preventing a stale device from ever overwriting newer cloud data!
+   */
   const syncToCloud = async (): Promise<boolean> => {
-    if (isReadOnly || !user?.uid) return false;
+    if (isReadOnly || !user?.uid || !isAllowed) return false;
     setSyncing(true);
     setSyncStatus('syncing');
+    setSyncError(null);
     soundEffects.playScan();
     try {
-      const quantities: Record<string, number> = {};
-      cards.forEach(c => { quantities[c.id] = c.quantity; });
+      const serverData = await loadUserCollectionFromFirestore(user.uid, { fromServer: true });
       const ownerName = user.displayName || user.email?.split('@')[0] || 'Treinador Pokémon';
-      await syncUserCollectionToFirestore(user.uid, {
-        quantities,
-        notes,
-        decks,
-        cards,
-        shareToken: activeShareToken,
-        ownerName
-      });
+      if (serverData && Array.isArray(serverData.cards) && serverData.cards.length > 0) {
+        const wasDirty = isLocalDirtyFlagSet();
+        const { mergedCards, mergedDeletedCards, needsPushBack } = mergeCloudCardsWithLocalPending(
+          serverData.cards as Card[],
+          serverData.deletedCards as Record<string, string> | undefined
+        );
+
+        const nextNotes = wasDirty
+          ? { ...(serverData.notes || {}), ...notesRef.current }
+          : (serverData.notes && typeof serverData.notes === 'object' ? serverData.notes : notesRef.current);
+
+        const nextDecks = (!wasDirty && Array.isArray(serverData.decks))
+          ? serverData.decks.map(normalizeDeck)
+          : decksRef.current;
+
+        const nextShareToken = 'shareToken' in serverData ? (serverData.shareToken || null) : activeShareTokenRef.current;
+
+        cardsRef.current = mergedCards;
+        setCards(mergedCards);
+        deletedCardsRef.current = mergedDeletedCards;
+        notesRef.current = nextNotes;
+        setNotes(nextNotes);
+        decksRef.current = nextDecks;
+        setDecks(nextDecks);
+        activeShareTokenRef.current = nextShareToken;
+        setActiveShareToken(nextShareToken);
+
+        if (needsPushBack || wasDirty) {
+          const quantities: Record<string, number> = {};
+          mergedCards.forEach(c => { quantities[c.id] = c.quantity; });
+          isWritingToCloudRef.current = true;
+          try {
+            await syncUserCollectionToFirestore(user.uid, {
+              quantities,
+              notes: nextNotes,
+              decks: nextDecks,
+              cards: mergedCards,
+              deletedCards: mergedDeletedCards,
+              shareToken: nextShareToken,
+              ownerName,
+              clientId: clientIdRef.current
+            });
+          } finally {
+            isWritingToCloudRef.current = false;
+          }
+          setLastSyncedAt(new Date());
+        } else {
+          setLastSyncedAt(serverData.lastUpdated ? new Date(serverData.lastUpdated) : new Date());
+        }
+
+        clearLocalSyncOutbox();
+        isInitializedFromCloudRef.current = true;
+        setIsInitializedFromCloud(true);
+        setSyncStatus('synced');
+        setSyncError(null);
+        setSyncing(false);
+        return true;
+      }
+
+      // No existing cloud cards yet: upload current collection
+      const currentCards = cardsRef.current;
+      const quantities: Record<string, number> = {};
+      currentCards.forEach(c => { quantities[c.id] = c.quantity; });
+      isWritingToCloudRef.current = true;
+      try {
+        await syncUserCollectionToFirestore(user.uid, {
+          quantities,
+          notes: notesRef.current,
+          decks: decksRef.current,
+          cards: currentCards,
+          deletedCards: pruneDeletedCardsMap(deletedCardsRef.current),
+          shareToken: activeShareTokenRef.current,
+          ownerName,
+          clientId: clientIdRef.current
+        });
+      } finally {
+        isWritingToCloudRef.current = false;
+      }
+      clearLocalSyncOutbox();
+      isInitializedFromCloudRef.current = true;
+      setIsInitializedFromCloud(true);
       setSyncStatus('synced');
+      setSyncError(null);
       setLastSyncedAt(new Date());
       setSyncing(false);
       return true;
-    } catch (err) {
+    } catch (err: any) {
       console.error('Manual sync to Firestore error:', err);
       setSyncStatus('error');
+      setSyncError(err?.message || 'Erro ao sincronizar com o Cloud Firestore');
+      setSyncing(false);
+      return false;
+    }
+  };
+
+  /**
+   * Forces a clean download directly from the Firestore server, discarding any stale local cache
+   * so this device (e.g. mobile PWA) mirrors the exact cloud collection state.
+   */
+  const pullFromCloud = async (): Promise<boolean> => {
+    if (isReadOnly || !user?.uid || !isAllowed) return false;
+    setSyncing(true);
+    setSyncStatus('syncing');
+    setSyncError(null);
+    soundEffects.playScan();
+    try {
+      const serverData = await loadUserCollectionFromFirestore(user.uid, { fromServer: true });
+      if (serverData) {
+        applyCloudDocument(serverData, { ignoreLocalOutbox: true });
+        isInitializedFromCloudRef.current = true;
+        setIsInitializedFromCloud(true);
+        setSyncing(false);
+        soundEffects.playSuccess();
+        return true;
+      }
+      setSyncStatus('error');
+      setSyncError('Nenhum dado encontrado na nuvem para esta conta.');
+      setSyncing(false);
+      return false;
+    } catch (err: any) {
+      console.error('Error pulling from Firestore:', err);
+      setSyncStatus('error');
+      setSyncError(err?.message || 'Erro ao baixar coleção da nuvem');
       setSyncing(false);
       return false;
     }
@@ -2148,7 +2695,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     // Text query
     if (filters.searchQuery.trim()) {
       const q = filters.searchQuery.toLowerCase().trim();
-      result = result.filter(c => 
+      result = result.filter(c =>
         c.name_pt.toLowerCase().includes(q) ||
         c.name_en.toLowerCase().includes(q) ||
         c.card_number.toLowerCase().includes(q) ||
@@ -2168,8 +2715,8 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (filters.selectedCategory !== 'ALL') {
       const targetCat = filters.selectedCategory.toLowerCase();
       if (targetCat === 'energy' || targetCat === 'energia') {
-        result = result.filter(c => 
-          c.card_category === 'Energy' || 
+        result = result.filter(c =>
+          c.card_category === 'Energy' ||
           (c.card_category as string) === 'Energia' ||
           c.color_code === 'E' ||
           c.color_slug === 'energy' ||
@@ -2178,14 +2725,14 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           c.name_pt.toLowerCase().includes('energia')
         );
       } else if (targetCat === 'trainer' || targetCat === 'treinador') {
-        result = result.filter(c => 
-          c.card_category === 'Trainer' || 
+        result = result.filter(c =>
+          c.card_category === 'Trainer' ||
           (c.card_category as string) === 'Treinador' ||
           c.color_slug === 'trainer' ||
           !c.color_code
         );
       } else if (targetCat === 'pokémon' || targetCat === 'pokemon') {
-        result = result.filter(c => 
+        result = result.filter(c =>
           (c.card_category === 'Pokémon' || (c.card_category as string) === 'Pokemon') &&
           c.color_slug !== 'trainer' &&
           c.color_slug !== 'energy' &&
@@ -2197,10 +2744,10 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     // Type / Color Filter (Elemental Types, Trainer, Energy)
     if (filters.selectedColor !== 'ALL') {
       if (filters.selectedColor === 'energy') {
-        result = result.filter(c => 
-          c.card_category === 'Energy' || 
+        result = result.filter(c =>
+          c.card_category === 'Energy' ||
           (c.card_category as string) === 'Energia' ||
-          c.color_code === 'E' || 
+          c.color_code === 'E' ||
           c.color_slug === 'energy' ||
           c.set_code === 'SVE' ||
           c.set_code === 'BAS' ||
@@ -2208,15 +2755,15 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           c.name_en.toLowerCase().includes('energy')
         );
       } else if (filters.selectedColor === 'trainer') {
-        result = result.filter(c => 
-          c.card_category === 'Trainer' || 
+        result = result.filter(c =>
+          c.card_category === 'Trainer' ||
           (c.card_category as string) === 'Treinador' ||
-          c.color_slug === 'trainer' || 
+          c.color_slug === 'trainer' ||
           !c.color_code
         );
       } else {
-        result = result.filter(c => 
-          c.color_slug === filters.selectedColor || 
+        result = result.filter(c =>
+          c.color_slug === filters.selectedColor ||
           (c.color_code && c.color_code.toLowerCase() === filters.selectedColor.toLowerCase())
         );
       }
@@ -2284,6 +2831,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         isMuted,
         syncing,
         syncStatus,
+        syncError,
         lastSyncedAt,
         isReadOnly,
         sharedOwnerName,
@@ -2303,6 +2851,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setMuted,
         toggleMute,
         syncToCloud,
+        pullFromCloud,
         isSyncingSets,
         setsSyncStatus,
         lastSetsSyncedAt,

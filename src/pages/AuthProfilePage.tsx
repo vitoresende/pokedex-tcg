@@ -14,7 +14,7 @@ import { CURRENT_VERSION_INFO, checkForAppUpdate, forceAppUpdateAndClearCache } 
 export const AuthProfilePage: React.FC = () => {
   const { user, isAllowed, allowedEmails, authError, loginWithGoogle, logout, exitGuestMode } = useAuth();
   const { 
-    syncToCloud, syncing, syncStatus, lastSyncedAt, stats, decks, isMuted, setMuted,
+    syncToCloud, pullFromCloud, syncing, syncStatus, syncError, lastSyncedAt, stats, decks, isMuted, setMuted,
     isSyncingSets, setsSyncStatus, lastSetsSyncedAt, totalSyncedSetsCount, syncSetsMetadata,
     isReadOnly, sharedOwnerName, activeShareToken, isManagingShare, generateShareLink, revokeShareLink
   } = useCollection();
@@ -109,6 +109,14 @@ export const AuthProfilePage: React.FC = () => {
 
   const handleSync = async () => {
     const success = await syncToCloud();
+    if (success) {
+      setSyncSuccess(true);
+      setTimeout(() => setSyncSuccess(false), 3000);
+    }
+  };
+
+  const handlePullFromCloud = async () => {
+    const success = await pullFromCloud();
     if (success) {
       setSyncSuccess(true);
       setTimeout(() => setSyncSuccess(false), 3000);
@@ -562,21 +570,39 @@ export const AuthProfilePage: React.FC = () => {
               </div>
             </div>
 
-            {/* Auto-Sync Explanation & Force Sync Button */}
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
-              <p className="text-slate-400 text-xs font-sans">
+            {/* Auto-Sync Explanation & Sync Buttons */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-2">
+              <p className="text-slate-400 text-xs font-sans flex-1">
                 {t('profile.syncExplanation')}
               </p>
 
-              <button
-                onClick={handleSync}
-                disabled={syncing || !user || !isAllowed}
-                className="w-full sm:w-auto shrink-0 bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-bold py-2.5 px-4 rounded-xl shadow-md transition-all active:scale-95 flex items-center justify-center space-x-2 text-xs font-mono uppercase border border-slate-700"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                <span>{syncing ? t('profile.syncing') : t('profile.forceSync')}</span>
-              </button>
+              <div className="flex flex-col sm:flex-row gap-2 shrink-0">
+                <button
+                  onClick={handlePullFromCloud}
+                  disabled={syncing || !user || !isAllowed}
+                  className="w-full sm:w-auto bg-pokedex-blue/20 hover:bg-pokedex-blue/30 disabled:opacity-40 text-cyan-200 font-bold py-2.5 px-4 rounded-xl shadow-md transition-all active:scale-95 flex items-center justify-center space-x-2 text-xs font-mono uppercase border border-pokedex-blue/40"
+                >
+                  <Download className={`w-3.5 h-3.5 ${syncing ? 'animate-bounce' : ''}`} />
+                  <span>{t('profile.pullFromCloud')}</span>
+                </button>
+
+                <button
+                  onClick={handleSync}
+                  disabled={syncing || !user || !isAllowed}
+                  className="w-full sm:w-auto bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 font-bold py-2.5 px-4 rounded-xl shadow-md transition-all active:scale-95 flex items-center justify-center space-x-2 text-xs font-mono uppercase border border-slate-700"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                  <span>{syncing ? t('profile.syncing') : t('profile.forceSync')}</span>
+                </button>
+              </div>
             </div>
+
+            {syncStatus === 'error' && syncError && (
+              <div className="text-red-300 text-[11px] font-mono flex items-start gap-2 bg-red-950/50 p-3 rounded-xl border border-red-700/50">
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <span className="break-words">{syncError}</span>
+              </div>
+            )}
 
             {!isAllowed && user && (
               <div className="text-amber-400 text-[11px] font-mono flex items-center gap-1.5 bg-amber-950/40 p-3 rounded-xl border border-amber-800/40">

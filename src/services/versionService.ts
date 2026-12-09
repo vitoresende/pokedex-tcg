@@ -9,6 +9,21 @@ export interface AppVersionInfo {
 
 export const CURRENT_VERSION_INFO: AppVersionInfo = localVersionData;
 
+const AUTO_UPDATE_ATTEMPTED_KEY = 'pokedex_auto_update_attempted_key';
+
+export function getVersionBuildKey(info: AppVersionInfo): string {
+  return `${info.version}_${info.buildNumber}_${info.buildTime}`;
+}
+
+export function hasAttemptedAutoUpdateFor(remoteInfo: AppVersionInfo): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    return sessionStorage.getItem(AUTO_UPDATE_ATTEMPTED_KEY) === getVersionBuildKey(remoteInfo);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Checks with the hosting server (cache-busted) whether a newer version or build was deployed.
  */
@@ -55,7 +70,9 @@ export async function checkForAppUpdate(): Promise<{
  * Thoroughly purges all client-side PWA caches, unregisters Service Workers,
  * and hard reloads the application to download the freshest HTML and bundles.
  */
-export async function forceAppUpdateAndClearCache(): Promise<void> {
+export async function forceAppUpdateAndClearCache(targetRemoteInfo?: AppVersionInfo | null): Promise<void> {
+  const attemptedKey = targetRemoteInfo ? getVersionBuildKey(targetRemoteInfo) : null;
+
   try {
     // 1. Unregister all service workers
     if ('serviceWorker' in navigator) {
@@ -69,11 +86,14 @@ export async function forceAppUpdateAndClearCache(): Promise<void> {
       await Promise.all(keys.map((k) => caches.delete(k)));
     }
 
-    // 3. Clear localStorage version marker & sessionStorage
+    // 3. Clear localStorage version marker & sessionStorage (preserving anti-loop guard)
     try {
       localStorage.removeItem('pokedex_installed_version');
       localStorage.removeItem('pokedex_installed_build_key');
       sessionStorage.clear();
+      if (attemptedKey) {
+        sessionStorage.setItem(AUTO_UPDATE_ATTEMPTED_KEY, attemptedKey);
+      }
     } catch {
       // ignore
     }
@@ -82,7 +102,9 @@ export async function forceAppUpdateAndClearCache(): Promise<void> {
   }
 
   // 4. Force browser hard navigation with cache-buster parameter using replace() to bypass bfcache
-  const target = new URL(window.location.origin + window.location.pathname);
+  //    while preserving existing query parameters (e.g. ?share=TOKEN)
+  const target = new URL(window.location.href);
+  target.searchParams.delete('v_reload');
   target.searchParams.set('v_flush', String(Date.now()));
   window.location.replace(target.toString());
 }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { ShieldAlert, LogIn, RefreshCw, Sparkles, CheckCircle2, X, Star } from 'lucide-react';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
@@ -11,14 +11,35 @@ import { NationalDexPage } from './pages/NationalDexPage';
 import { DecksPage } from './pages/DecksPage';
 import { RulesAndTypesPage } from './pages/RulesAndTypesPage';
 import { AuthProfilePage } from './pages/AuthProfilePage';
-import { checkForAppUpdate, forceAppUpdateAndClearCache, AppVersionInfo } from './services/versionService';
+import {
+  checkForAppUpdate,
+  forceAppUpdateAndClearCache,
+  hasAttemptedAutoUpdateFor,
+  AppVersionInfo
+} from './services/versionService';
 
 const MainLayout: React.FC = () => {
   const [activeTab, setActiveTab] = useState<NavTab>('pokedex');
   const [remoteUpdate, setRemoteUpdate] = useState<AppVersionInfo | null>(null);
-  const { isReadOnly, sharedCollectionError, syncing, toastNotification, dismissToast } = useCollection();
+  const [isAutoUpdating, setIsAutoUpdating] = useState<boolean>(false);
+  const autoUpdateTriggeredRef = useRef<boolean>(false);
+  const { isReadOnly, sharedCollectionError, syncing, syncStatus, syncError, toastNotification, dismissToast } = useCollection();
   const { exitGuestMode } = useAuth();
   const { t, language } = useLanguage();
+
+  // Clean temporary cache-buster params (?v_flush / ?v_reload) from URL after auto-update
+  useEffect(() => {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('v_flush') || url.searchParams.has('v_reload')) {
+        url.searchParams.delete('v_flush');
+        url.searchParams.delete('v_reload');
+        window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -37,14 +58,32 @@ const MainLayout: React.FC = () => {
     };
     const interval = setInterval(check, 60000);
     window.addEventListener('focus', check);
+    window.addEventListener('pageshow', check);
+    window.addEventListener('online', check);
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       mounted = false;
       clearInterval(interval);
       window.removeEventListener('focus', check);
+      window.removeEventListener('pageshow', check);
+      window.removeEventListener('online', check);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
+
+  // Automatically apply new PWA/app updates as soon as no Firestore sync is in flight (zero clicks required)
+  useEffect(() => {
+    if (!remoteUpdate || syncing || autoUpdateTriggeredRef.current) return;
+    if (hasAttemptedAutoUpdateFor(remoteUpdate)) return;
+
+    autoUpdateTriggeredRef.current = true;
+    setIsAutoUpdating(true);
+    const timer = setTimeout(() => {
+      forceAppUpdateAndClearCache(remoteUpdate);
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [remoteUpdate, syncing]);
 
   const handleNavigateToDeck = (_deckId: string) => {
     setActiveTab('decks');
@@ -97,21 +136,31 @@ const MainLayout: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-pokedex-darker flex flex-col">
-      {/* Dynamic Update Notification Banner for PWA and Mobile */}
+      {/* Dynamic Auto-Update Indicator (or fallback button if auto-reload already attempted) */}
       {remoteUpdate && (
         <div className="bg-gradient-to-r from-yellow-400 via-amber-300 to-yellow-400 text-slate-950 px-3 sm:px-4 py-2 flex items-center justify-between shadow-lg sticky top-0 z-50 border-b border-yellow-500 font-mono text-xs animate-in slide-in-from-top duration-300">
           <div className="flex items-center space-x-2 font-bold truncate mr-2 min-w-0">
-            <Sparkles className="w-4 h-4 text-pokedex-red shrink-0 animate-pulse" />
+            {isAutoUpdating ? (
+              <RefreshCw className="w-4 h-4 text-pokedex-red shrink-0 animate-spin" />
+            ) : (
+              <Sparkles className="w-4 h-4 text-pokedex-red shrink-0 animate-pulse" />
+            )}
             <span className="truncate">
-              {t('profile.updateBannerText', { version: remoteUpdate.version })}
+              {isAutoUpdating
+                ? (language === 'pt'
+                    ? `Atualizando automaticamente para v${remoteUpdate.version}...`
+                    : `Auto-updating to v${remoteUpdate.version}...`)
+                : t('profile.updateBannerText', { version: remoteUpdate.version })}
             </span>
           </div>
-          <button
-            onClick={() => forceAppUpdateAndClearCache()}
-            className="bg-black hover:bg-slate-800 text-yellow-300 font-bold px-3 py-1 rounded-lg text-xs uppercase shadow transition-all active:scale-95 shrink-0"
-          >
-            {t('profile.updateBannerBtn')}
-          </button>
+          {!isAutoUpdating && (
+            <button
+              onClick={() => forceAppUpdateAndClearCache(remoteUpdate)}
+              className="bg-black hover:bg-slate-800 text-yellow-300 font-bold px-3 py-1 rounded-lg text-xs uppercase shadow transition-all active:scale-95 shrink-0"
+            >
+              {t('profile.updateBannerBtn')}
+            </button>
+          )}
         </div>
       )}
 
@@ -148,10 +197,14 @@ const MainLayout: React.FC = () => {
               )}
               <div className="min-w-0">
                 <p className="font-bold text-xs leading-snug break-words">{toastNotification.message}</p>
-                <p className="text-[10px] opacity-80 mt-0.5">
+                <p className={`text-[10px] mt-0.5 ${syncStatus === 'error' ? 'text-red-300 font-bold' : 'opacity-80'}`}>
                   {syncing
                     ? (language === 'pt' ? 'Sincronizando com o Cloud Firestore...' : 'Syncing to Cloud Firestore...')
-                    : (language === 'pt' ? 'Salvo no navegador e sincronizado na nuvem' : 'Saved locally & synced to cloud')}
+                    : syncStatus === 'error'
+                      ? (language === 'pt'
+                          ? `Salvo localmente — erro na nuvem: ${syncError || 'tente sincronizar no Perfil'}`
+                          : `Saved locally — cloud error: ${syncError || 'retry sync in Profile'}`)
+                      : (language === 'pt' ? 'Salvo no navegador e sincronizado na nuvem' : 'Saved locally & synced to cloud')}
                 </p>
               </div>
             </div>
