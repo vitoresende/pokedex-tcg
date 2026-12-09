@@ -39,12 +39,17 @@ export const HoloCard: React.FC<HoloCardProps> = ({ card, className = '', isDeta
     setResolvedOnlineUrl(null);
   }, [card.id, card.image_url, card.card_number, card.set_code]);
 
-  // Proactively resolve dynamic image from TCGdex/TCGPlayer/Limitless if primary image fails or card is from a new ME/MEP set without valid image_url
+  // Proactively resolve dynamic image from TCGdex/TCGPlayer/Limitless if primary image fails or card is from a new ME/MEP/Trainer Kit set without valid image_url
   useEffect(() => {
-    const isBrokenDefaultUrl = !card.image_url || /pokemontcg\.io\/(me0?\d|mep|mee|30th)/i.test(card.image_url);
-    const isNewMeSet = /^(ME0?\d|MEP|MEE|30TH)/i.test(card.set_code || '') || /reinado\s+delta|escurid[aã]o\s+absoluta|caos\s+ascendente|equil[ií]brio\s+perfeito|her[oó]is\s+excelsos|megaevolu[cç][aã]o/i.test(`${card.set_pt || ''} ${card.set_en || ''}`);
+    const isBrokenDefaultUrl =
+      !card.image_url ||
+      /pokemontcg\.io\/(me0?\d|mep|mee|30th|tk-)/i.test(card.image_url) ||
+      /assets\.tcgdex\.net\/[^/]+\/tk\//i.test(card.image_url);
+    const isSpecialOnlineSet =
+      /^(ME0?\d|MEP|MEE|30TH|TK-)/i.test(card.set_code || '') ||
+      /reinado\s+delta|escurid[aã]o\s+absoluta|caos\s+ascendente|equil[ií]brio\s+perfeito|her[oó]is\s+excelsos|megaevolu[cç][aã]o|trainer\s+kit/i.test(`${card.set_pt || ''} ${card.set_en || ''}`);
 
-    if (!resolvedOnlineUrl && (imageErrorLevel >= 1 || (isBrokenDefaultUrl && isNewMeSet))) {
+    if (!resolvedOnlineUrl && (imageErrorLevel >= 1 || (isBrokenDefaultUrl && isSpecialOnlineSet))) {
       let cancelled = false;
       resolveDynamicCardImage(card).then(url => {
         if (!cancelled && url) {
@@ -151,7 +156,11 @@ export const HoloCard: React.FC<HoloCardProps> = ({ card, className = '', isDeta
       }
 
       // 1. Direct explicit image_url (e.g. from TCGdex, Limitless or user scan selection)
-      if (card.image_url && !/pokemontcg\.io\/(me0?\d|mep|mee|30th)/i.test(card.image_url)) {
+      if (
+        card.image_url &&
+        !/pokemontcg\.io\/(me0?\d|mep|mee|30th|tk-)/i.test(card.image_url) &&
+        !/assets\.tcgdex\.net\/[^/]+\/tk\//i.test(card.image_url)
+      ) {
         sources.push(card.image_url);
       }
 

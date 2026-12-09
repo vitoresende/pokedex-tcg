@@ -681,12 +681,6 @@ export function extractBestCardImageUrl(detail: any): string {
     }
   }
 
-  // Tier 2.6: TCGdex Trainer Kit fallback asset URL (pokemontcg.io does not index tk-* sets)
-  if (setIdLower.startsWith('tk-') && detail.localId) {
-    const cleanNum = String(detail.localId).replace(/^0+/, '') || '1';
-    return `https://assets.tcgdex.net/en/tk/${setIdLower}/${cleanNum}/high.png`;
-  }
-
   // Tier 3: pokemontcg.io standard scan (only for sets that exist on pokemontcg.io, not ME/MEP/MEE/30th/tk-*)
   if (
     setIdLower &&
@@ -702,6 +696,105 @@ export function extractBestCardImageUrl(detail: any): string {
   }
 
   return '';
+}
+
+/**
+ * Trainer Kit cards (e.g. XY Trainer Kit: Latios — Solrock 26/30) are reprints of main-set cards
+ * and usually do not have hosted scans on assets.tcgdex.net or images.pokemontcg.io.
+ * Resolves the exact matching reprint artwork from TCGdex (matching attacks, illustrator, HP, and era).
+ */
+async function findReprintImageForTrainerKit(detail: any): Promise<string> {
+  const setIdLower = String(detail?.set?.id || '').toLowerCase();
+  const cardName = String(detail?.name || '').trim();
+  if (!cardName) return '';
+
+  // Extract era prefix (tk-xy-latio -> xy, tk-sm-l -> sm, tk-bw-e -> bw, tk-hs-* -> hgss, tk-dp-* -> dp, tk-ex-* -> ex)
+  let eraPrefix = '';
+  if (setIdLower.startsWith('tk-xy-')) eraPrefix = 'xy';
+  else if (setIdLower.startsWith('tk-sm-')) eraPrefix = 'sm';
+  else if (setIdLower.startsWith('tk-bw-')) eraPrefix = 'bw';
+  else if (setIdLower.startsWith('tk-hs-')) eraPrefix = 'hgss';
+  else if (setIdLower.startsWith('tk-dp-')) eraPrefix = 'dp';
+  else if (setIdLower.startsWith('tk-ex-')) eraPrefix = 'ex';
+
+  try {
+    const [ptList, enList] = await Promise.all([
+      fetch(`https://api.tcgdex.net/v2/pt/cards?name=${encodeURIComponent(cardName)}`).then(r => r.ok ? r.json() : []).catch(() => []),
+      fetch(`https://api.tcgdex.net/v2/en/cards?name=${encodeURIComponent(cardName)}`).then(r => r.ok ? r.json() : []).catch(() => [])
+    ]);
+
+    const byId = new Map<string, { id: string; image: string; isPt: boolean }>();
+    if (Array.isArray(ptList)) {
+      for (const c of ptList) {
+        if (c?.id && c?.image && !String(c.id).toLowerCase().startsWith('tk-')) {
+          byId.set(String(c.id), { id: String(c.id), image: String(c.image), isPt: true });
+        }
+      }
+    }
+    if (Array.isArray(enList)) {
+      for (const c of enList) {
+        if (c?.id && c?.image && !String(c.id).toLowerCase().startsWith('tk-') && !byId.has(String(c.id))) {
+          byId.set(String(c.id), { id: String(c.id), image: String(c.image), isPt: false });
+        }
+      }
+    }
+
+    const candidates = Array.from(byId.values());
+    if (candidates.length === 0) return '';
+
+    // Prioritize same-era candidates first (e.g. xy5-83 for XY Trainer Kit Solrock 26/30)
+    const eraCandidates = eraPrefix
+      ? candidates.filter(c => c.id.toLowerCase().startsWith(eraPrefix))
+      : [];
+    const inspectPool = (eraCandidates.length > 0 ? eraCandidates : candidates).slice(0, 6);
+
+    const targetAttacks = new Set(
+      (Array.isArray(detail.attacks) ? detail.attacks : [])
+        .map((a: any) => String(a?.name || '').toLowerCase().trim())
+        .filter(Boolean)
+    );
+    const targetIllustrator = String(detail.illustrator || '').toLowerCase().trim();
+    const targetHp = detail.hp ? Number(detail.hp) : 0;
+
+    let bestUrl = '';
+    let bestScore = -1;
+
+    const details = await Promise.all(
+      inspectPool.map(async (cand) => {
+        const d = await fetch(`https://api.tcgdex.net/v2/en/cards/${encodeURIComponent(cand.id)}`)
+          .then(r => r.ok ? r.json() : null)
+          .catch(() => null);
+        return { cand, d };
+      })
+    );
+
+    for (const { cand, d } of details) {
+      let score = eraPrefix && cand.id.toLowerCase().startsWith(eraPrefix) ? 2 : 0;
+      if (cand.isPt) score += 1;
+
+      if (d) {
+        if (targetHp && Number(d.hp) === targetHp) score += 3;
+        if (targetIllustrator && String(d.illustrator || '').toLowerCase().trim() === targetIllustrator) {
+          score += 5;
+        }
+        if (targetAttacks.size > 0 && Array.isArray(d.attacks)) {
+          for (const atk of d.attacks) {
+            const atkName = String(atk?.name || '').toLowerCase().trim();
+            if (atkName && targetAttacks.has(atkName)) score += 10;
+          }
+        }
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestUrl = `${cand.image}/high.png`;
+      }
+    }
+
+    return bestUrl || `${inspectPool[0].image}/high.png`;
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -883,7 +976,10 @@ async function fetchCardDetailById(cardId: string, fallbackNumber?: string, fall
       ? 'Promo'
       : (detail.set?.cardCount?.official ? String(detail.set.cardCount.official) : (fallbackTotal || '100'));
 
-    const imageUrl = extractBestCardImageUrl(detail);
+    let imageUrl = extractBestCardImageUrl(detail);
+    if (!imageUrl && setIdLower.startsWith('tk-')) {
+      imageUrl = await findReprintImageForTrainerKit(detail);
+    }
 
     let rarityName = detail.rarity || (isPromo ? 'Promo' : 'Comum');
     if (rarityLower === 'futuristic rare') {
@@ -1306,7 +1402,7 @@ export async function lookupCardOnline(query: string, options?: LookupCardOption
   }
 }
 
-const DYNAMIC_IMAGE_CACHE_KEY = 'pokedex_tcg_resolved_images_v2';
+const DYNAMIC_IMAGE_CACHE_KEY = 'pokedex_tcg_resolved_images_v3';
 const memoryImageCache = new Map<string, string>();
 const inFlightImageLookups = new Map<string, Promise<string | null>>();
 
@@ -1319,7 +1415,12 @@ function getCachedDynamicImage(cacheKey: string): string | null {
     if (raw) {
       const parsed = JSON.parse(raw);
       const cachedUrl = parsed?.[cacheKey];
-      if (typeof cachedUrl === 'string' && cachedUrl && !/pokemontcg\.io\/(me0?\d|mep|mee|30th)/i.test(cachedUrl)) {
+      if (
+        typeof cachedUrl === 'string' &&
+        cachedUrl &&
+        !/pokemontcg\.io\/(me0?\d|mep|mee|30th|tk-)/i.test(cachedUrl) &&
+        !/assets\.tcgdex\.net\/[^/]+\/tk\//i.test(cachedUrl)
+      ) {
         memoryImageCache.set(cacheKey, cachedUrl);
         return cachedUrl;
       }
@@ -1370,12 +1471,17 @@ export async function resolveDynamicCardImage(card: Pick<Card, 'id' | 'name_pt' 
           tcgdexSetId = hintFromSet.setHint;
         } else if (/^ME\d/i.test(cleanSet)) {
           tcgdexSetId = cleanSet.toLowerCase().replace(/^me(\d)$/, 'me0$1');
+        } else if (/^TK-/i.test(cleanSet)) {
+          tcgdexSetId = cleanSet.toLowerCase();
         }
       }
 
-      // 2. Try direct TCGdex card detail lookup by ID (e.g. me06-021)
+      // 2. Try direct TCGdex card detail lookup by ID (e.g. me06-021 or tk-xy-latio-26)
       if (tcgdexSetId) {
-        for (const candidateNum of [paddedNum, unpaddedNum]) {
+        const candidateNums = tcgdexSetId.startsWith('tk-')
+          ? [unpaddedNum, paddedNum]
+          : [paddedNum, unpaddedNum];
+        for (const candidateNum of candidateNums) {
           const directId = `${tcgdexSetId}-${candidateNum}`;
           const res = await fetchCardDetailById(directId, cleanNum);
           if (res?.imageUrl) {
