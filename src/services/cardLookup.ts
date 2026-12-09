@@ -276,6 +276,7 @@ interface SetSearchEntry {
   tcgdexId: string;
   code: string;
   namesNorm: string[];
+  officialCards?: number;
 }
 
 let cachedLiveSetsEntries: SetSearchEntry[] | null = null;
@@ -283,17 +284,22 @@ let liveSetsPromise: Promise<SetSearchEntry[]> | null = null;
 
 /**
  * Builds a comprehensive list of known + dynamically synced sets so queries can match
- * any collection name (e.g., "Reinado Delta", "Delta Reign", "Escuridão Absoluta") or code ("ME06").
+ * any collection name (e.g., "Reinado Delta", "Delta Reign", "Escuridão Absoluta", "XY Trainer Kit") or code ("ME06").
  */
-function buildSetSearchEntries(extraSets?: Array<{ id: string; code: string; namePt?: string; nameEn?: string }>): SetSearchEntry[] {
+function buildSetSearchEntries(
+  extraSets?: Array<{ id: string; code: string; namePt?: string; nameEn?: string; officialCards?: number }>
+): SetSearchEntry[] {
   const map = new Map<string, SetSearchEntry>();
 
-  const addEntry = (tcgdexId: string, code: string, names: (string | undefined)[]) => {
+  const addEntry = (tcgdexId: string, code: string, names: (string | undefined)[], officialCards?: number) => {
     const idClean = tcgdexId.trim().toLowerCase();
     const codeClean = code.trim().toUpperCase();
     if (!idClean) return;
 
     const existing = map.get(idClean) || { tcgdexId: idClean, code: codeClean, namesNorm: [] };
+    if (officialCards && !existing.officialCards) {
+      existing.officialCards = officialCards;
+    }
     for (const n of names) {
       if (!n) continue;
       const norm = stripAccents(n.toLowerCase().trim());
@@ -310,7 +316,7 @@ function buildSetSearchEntries(extraSets?: Array<{ id: string; code: string; nam
     addEntry(id, code, [ptName, code, id]);
   }
 
-  // 2. Hardcoded English / Portuguese aliases for recent expansions
+  // 2. Hardcoded English / Portuguese aliases for recent expansions & Trainer Kits
   addEntry('me06', 'ME06', ['Reinado Delta', 'Delta Reign', 'ME06', 'ME6']);
   addEntry('me05', 'ME05', ['Escuridão Absoluta', 'Pitch Black', 'ME05', 'ME5']);
   addEntry('me04', 'ME04', ['Caos Ascendente', 'Chaos Rising', 'ME04', 'ME4']);
@@ -319,6 +325,20 @@ function buildSetSearchEntries(extraSets?: Array<{ id: string; code: string; nam
   addEntry('me02', 'ME02', ['Fogo Fantasmagórico', 'Phantasmal Flames', 'ME02', 'ME2']);
   addEntry('me01', 'ME01', ['Megaevolução', 'Mega Evolution', 'ME01', 'ME1']);
   addEntry('30th', '30TH', ['Celebração de 30 Anos', '30 Anos', '30th']);
+
+  // Trainer Kits aliases (30-card half decks — EN-only on TCGdex)
+  addEntry('tk-xy-latio', 'TK-XY-LATIO', ['XY Trainer Kit (Latios)', 'XY Trainer Kit Latios', 'Trainer Kit Latios', 'TK8O', 'tk-xy-latio'], 30);
+  addEntry('tk-xy-latia', 'TK-XY-LATIA', ['XY Trainer Kit (Latias)', 'XY Trainer Kit Latias', 'Trainer Kit Latias', 'TK8A', 'tk-xy-latia'], 30);
+  addEntry('tk-xy-b', 'TK-XY-B', ['XY Trainer Kit (Bisharp)', 'XY Trainer Kit Bisharp', 'Trainer Kit Bisharp', 'tk-xy-b'], 30);
+  addEntry('tk-xy-w', 'TK-XY-W', ['XY Trainer Kit (Wigglytuff)', 'XY Trainer Kit Wigglytuff', 'Trainer Kit Wigglytuff', 'tk-xy-w'], 30);
+  addEntry('tk-xy-n', 'TK-XY-N', ['XY Trainer Kit (Noivern)', 'XY Trainer Kit Noivern', 'Trainer Kit Noivern', 'tk-xy-n'], 30);
+  addEntry('tk-xy-sy', 'TK-XY-SY', ['XY Trainer Kit (Sylveon)', 'XY Trainer Kit Sylveon', 'Trainer Kit Sylveon', 'tk-xy-sy'], 30);
+  addEntry('tk-xy-p', 'TK-XY-P', ['XY Trainer Kit (Pikachu Libre)', 'Trainer Kit Pikachu Libre', 'tk-xy-p'], 30);
+  addEntry('tk-xy-su', 'TK-XY-SU', ['XY Trainer Kit (Suicune)', 'Trainer Kit Suicune', 'tk-xy-su'], 30);
+  addEntry('tk-sm-l', 'TK-SM-L', ['Sun & Moon Trainer Kit (Lycanroc)', 'Trainer Kit Lycanroc', 'tk-sm-l'], 30);
+  addEntry('tk-sm-r', 'TK-SM-R', ['Sun & Moon Trainer Kit (Alolan Raichu)', 'Trainer Kit Alolan Raichu', 'tk-sm-r'], 30);
+  addEntry('tk-bw-e', 'TK-BW-E', ['Black & White Trainer Kit (Excadrill)', 'Trainer Kit Excadrill', 'tk-bw-e'], 30);
+  addEntry('tk-bw-z', 'TK-BW-Z', ['Black & White Trainer Kit (Zoroark)', 'Trainer Kit Zoroark', 'tk-bw-z'], 30);
 
   // Promo expansions aliases
   addEntry('mep', 'MEP', ['Megaevolução Promos', 'Mega Evolution Promos', 'MEP Promos', 'MEP']);
@@ -333,13 +353,13 @@ function buildSetSearchEntries(extraSets?: Array<{ id: string; code: string; nam
   // 3. From getCachedSetsList() (includes dynamically synced TCGdex sets)
   for (const item of getCachedSetsList()) {
     const tcgdexId = SET_CODE_TO_TCGDEX_ID[item.code.toUpperCase()] || item.id.toLowerCase();
-    addEntry(tcgdexId, item.code, [item.namePt, item.nameEn, item.code, item.id]);
+    addEntry(tcgdexId, item.code, [item.namePt, item.nameEn, item.code, item.id], item.officialCards || item.totalCards);
   }
 
   // 4. Extra sets fetched directly from TCGdex
   if (extraSets) {
     for (const s of extraSets) {
-      addEntry(s.id, s.code, [s.namePt, s.nameEn, s.code, s.id]);
+      addEntry(s.id, s.code, [s.namePt, s.nameEn, s.code, s.id], s.officialCards);
     }
   }
 
@@ -347,7 +367,8 @@ function buildSetSearchEntries(extraSets?: Array<{ id: string; code: string; nam
 }
 
 /**
- * Ensures we have the latest sets list from TCGdex API in memory (including brand-new sets).
+ * Ensures we have the latest sets list from TCGdex API in memory (including brand-new sets
+ * and English-only sets such as Trainer Kits like tk-xy-latio).
  */
 async function getLiveSetSearchEntries(): Promise<SetSearchEntry[]> {
   if (cachedLiveSetsEntries) return cachedLiveSetsEntries;
@@ -360,23 +381,47 @@ async function getLiveSetSearchEntries(): Promise<SetSearchEntry[]> {
         fetch('https://api.tcgdex.net/v2/en/sets').then(r => r.ok ? r.json() : []).catch(() => [])
       ]);
 
-      const enMap: Record<string, string> = {};
+      const enMap: Record<string, { name: string; officialCards?: number }> = {};
       if (Array.isArray(enRes)) {
         for (const s of enRes) {
-          if (s?.id && s?.name) enMap[String(s.id).toLowerCase()] = String(s.name);
+          if (s?.id) {
+            const idLower = String(s.id).toLowerCase();
+            enMap[idLower] = {
+              name: String(s.name || s.id),
+              officialCards: s.cardCount?.official || s.cardCount?.total
+            };
+          }
         }
       }
 
-      const extra: Array<{ id: string; code: string; namePt?: string; nameEn?: string }> = [];
+      const extra: Array<{ id: string; code: string; namePt?: string; nameEn?: string; officialCards?: number }> = [];
+      const seenIds = new Set<string>();
+
       if (Array.isArray(ptRes)) {
         for (const s of ptRes) {
           if (!s?.id) continue;
           const idLower = String(s.id).toLowerCase();
+          seenIds.add(idLower);
           const code = SET_ID_TO_CODE[idLower] || String(s.id).toUpperCase();
           const namePt = String(s.name || code);
-          const nameEn = enMap[idLower] || namePt;
-          extra.push({ id: idLower, code, namePt, nameEn });
+          const nameEn = enMap[idLower]?.name || namePt;
+          const officialCards = s.cardCount?.official || s.cardCount?.total || enMap[idLower]?.officialCards;
+          extra.push({ id: idLower, code, namePt, nameEn, officialCards });
           ensureSetInCatalog(code, namePt);
+        }
+      }
+
+      // Also include EN-only sets (such as Trainer Kits: tk-xy-latio, tk-xy-latia, etc.)
+      if (Array.isArray(enRes)) {
+        for (const s of enRes) {
+          if (!s?.id) continue;
+          const idLower = String(s.id).toLowerCase();
+          if (seenIds.has(idLower)) continue;
+          seenIds.add(idLower);
+          const code = SET_ID_TO_CODE[idLower] || String(s.id).toUpperCase();
+          const nameEn = String(s.name || code);
+          const officialCards = s.cardCount?.official || s.cardCount?.total;
+          extra.push({ id: idLower, code, namePt: nameEn, nameEn, officialCards });
         }
       }
 
@@ -503,8 +548,8 @@ export function parseCardQuery(input: string, customEntries?: SetSearchEntry[]):
     };
   }
 
-  // Format: "Charizard 10/125" or "Charizard 081/182"
-  const slashMatch = trimmed.match(/^(.*?)\s*#?(\d+)\s*\/\s*(\d+)\s*$/i);
+  // Format: "Charizard 10/125", "Charizard 081/182", or "Solrock (26/30)"
+  const slashMatch = trimmed.match(/^(.*?)\s*\(?\s*#?(\d+)\s*\/\s*(\d+)\s*\)?\s*$/i);
   if (slashMatch) {
     return {
       name: slashMatch[1].trim(),
@@ -515,8 +560,8 @@ export function parseCardQuery(input: string, customEntries?: SetSearchEntry[]):
     };
   }
 
-  // Format: "10/125 Charizard"
-  const prefixSlashMatch = trimmed.match(/^#?(\d+)\s*\/\s*(\d+)\s+(.*?)$/i);
+  // Format: "10/125 Charizard" or "(26/30) Solrock"
+  const prefixSlashMatch = trimmed.match(/^\(?\s*#?(\d+)\s*\/\s*(\d+)\s*\)?\s+(.*?)$/i);
   if (prefixSlashMatch) {
     return {
       name: prefixSlashMatch[3].trim(),
@@ -527,8 +572,8 @@ export function parseCardQuery(input: string, customEntries?: SetSearchEntry[]):
     };
   }
 
-  // Format: "Charizard 10" or "Charizard #10" or "Ultra Bola 196"
-  const numberMatch = trimmed.match(/^(.*?)\s*#?(\d+)\s*$/i);
+  // Format: "Charizard 10", "Charizard #10", or "Solrock (26)"
+  const numberMatch = trimmed.match(/^(.*?)\s*\(?\s*#?(\d+)\s*\)?\s*$/i);
   if (numberMatch && numberMatch[1].trim().length > 0) {
     return {
       name: numberMatch[1].trim(),
@@ -636,12 +681,19 @@ export function extractBestCardImageUrl(detail: any): string {
     }
   }
 
-  // Tier 3: pokemontcg.io standard scan (only for sets that exist on pokemontcg.io, not ME/MEP/MEE/30th)
+  // Tier 2.6: TCGdex Trainer Kit fallback asset URL (pokemontcg.io does not index tk-* sets)
+  if (setIdLower.startsWith('tk-') && detail.localId) {
+    const cleanNum = String(detail.localId).replace(/^0+/, '') || '1';
+    return `https://assets.tcgdex.net/en/tk/${setIdLower}/${cleanNum}/high.png`;
+  }
+
+  // Tier 3: pokemontcg.io standard scan (only for sets that exist on pokemontcg.io, not ME/MEP/MEE/30th/tk-*)
   if (
     setIdLower &&
     detail.localId &&
     !setIdLower.startsWith('me0') &&
     !setIdLower.startsWith('30th') &&
+    !setIdLower.startsWith('tk-') &&
     setIdLower !== 'mep' &&
     setIdLower !== 'mee'
   ) {
@@ -653,12 +705,28 @@ export function extractBestCardImageUrl(detail: any): string {
 }
 
 /**
+ * Extracts the TCGdex set ID prefix from a card ID (handles multi-hyphen IDs like "tk-xy-latio-26" or "30th-c-1").
+ */
+function extractSetIdFromCardId(cardId: string): string {
+  const idLower = (cardId || '').toLowerCase();
+  const lastDashIdx = idLower.lastIndexOf('-');
+  return lastDashIdx > 0 ? idLower.slice(0, lastDashIdx) : idLower;
+}
+
+/**
  * Assigns a numeric priority score to a candidate card ID so newest expansions
  * (e.g. 2026 Megaevolução ME06 Reinado Delta, ME05, 30TH, SV10, SV09) appear first.
  */
 function getCandidateRecencyScore(cardId: string): number {
-  const idLower = (cardId || '').toLowerCase();
-  const setPrefix = idLower.split('-')[0] || '';
+  const setPrefix = extractSetIdFromCardId(cardId);
+
+  // Trainer Kits (tk-sm-*, tk-xy-*, tk-bw-*, tk-hs-*, tk-dp-*, tk-ex-*)
+  if (setPrefix.startsWith('tk-sm-')) return 201750;
+  if (setPrefix.startsWith('tk-xy-')) return 201550;
+  if (setPrefix.startsWith('tk-bw-')) return 201150;
+  if (setPrefix.startsWith('tk-hs-')) return 201050;
+  if (setPrefix.startsWith('tk-dp-')) return 200750;
+  if (setPrefix.startsWith('tk-ex-')) return 200450;
 
   // Direct ME series (me06 > me05 > me04 > ...)
   const meMatch = setPrefix.match(/^me0?(\d+(?:\.\d+)?)$/);
@@ -1099,7 +1167,7 @@ export async function lookupCardOnline(query: string, options?: LookupCardOption
       return [];
     }
 
-    if (candidatesList.length === 0) return [];
+    if (candidatesList.length === 0 && !(parsed.number && parsed.total)) return [];
 
     // Sort all candidates by recency (newest sets like ME06 Reinado Delta, MEP, SVP first!)
     candidatesList.sort((a, b) => getCandidateRecencyScore(b.id) - getCandidateRecencyScore(a.id));
@@ -1119,15 +1187,26 @@ export async function lookupCardOnline(query: string, options?: LookupCardOption
 
     if (parsed.number) {
       const targetClean = parsed.number.replace(/^0+/, '') || '1';
+      const targetTotalNum = parsed.total ? parseInt(parsed.total.replace(/^0+/, ''), 10) : NaN;
+      const matchingTotalSetIds = !isNaN(targetTotalNum)
+        ? new Set(liveEntries.filter(e => e.officialCards === targetTotalNum).map(e => e.tcgdexId))
+        : null;
+
       const exactNumMatches = filtered.filter(c => {
         const cClean = (c.localId || '').replace(/^0+/, '') || '1';
         return cClean === targetClean;
       });
 
       if (exactNumMatches.length > 0) {
-        // Keep ALL exact number matches (sorted newest sets first!)
+        // If user also specified totalInSet (e.g. "Solrock 26/30"), prioritize sets with matching officialCards BEFORE slicing to top 12
+        const prioritizedExact = matchingTotalSetIds && matchingTotalSetIds.size > 0
+          ? [
+              ...exactNumMatches.filter(c => matchingTotalSetIds.has(extractSetIdFromCardId(c.id))),
+              ...exactNumMatches.filter(c => !matchingTotalSetIds.has(extractSetIdFromCardId(c.id)))
+            ]
+          : exactNumMatches;
         const otherMatches = filtered.filter(c => !exactNumMatches.includes(c));
-        filtered = [...exactNumMatches, ...otherMatches];
+        filtered = [...prioritizedExact, ...otherMatches];
       } else {
         const nearMatches = filtered.filter(c => {
           const cNum = parseInt((c.localId || '').replace(/\D/g, ''), 10);
@@ -1148,6 +1227,40 @@ export async function lookupCardOnline(query: string, options?: LookupCardOption
     );
 
     const validResults = detailedResults.filter((r): r is CardLookupResult => r !== null);
+
+    // Fallback for sets whose cards aren't returned by /cards?name= (e.g. Trainer Kits like Solrock 26/30 in tk-xy-latio):
+    // When user specifies name + number/total (e.g. "26/30") and no result matched that total, query matching-total sets directly!
+    if (parsed.number && parsed.total) {
+      const cleanTargetNum = parsed.number.replace(/^0+/, '') || '1';
+      const cleanTotal = parsed.total.replace(/^0+/, '');
+      const targetTotalNum = parseInt(cleanTotal, 10);
+      const alreadyHasExactNumAndTotal = validResults.some(
+        r => r.cardNumber.replace(/^0+/, '') === cleanTargetNum && r.totalInSet.replace(/^0+/, '') === cleanTotal
+      );
+
+      if (!alreadyHasExactNumAndTotal && !isNaN(targetTotalNum)) {
+        const candidateSetsByTotal = liveEntries
+          .filter(e => e.officialCards === targetTotalNum)
+          .slice(0, 16);
+
+        if (candidateSetsByTotal.length > 0) {
+          const directChecks = await Promise.all(
+            candidateSetsByTotal.map(e => fetchCardDetailById(`${e.tcgdexId}-${cleanTargetNum}`, parsed.number, parsed.total))
+          );
+          const searchNameNorm = stripAccents((COMMON_TYPOS[parsed.name.toLowerCase()] || parsed.name).toLowerCase().trim());
+
+          for (const hit of directChecks) {
+            if (!hit) continue;
+            const hitPtNorm = stripAccents((hit.namePt || '').toLowerCase());
+            const hitEnNorm = stripAccents((hit.nameEn || '').toLowerCase());
+            const nameOk = !searchNameNorm || hitPtNorm.includes(searchNameNorm) || hitEnNorm.includes(searchNameNorm);
+            if (nameOk && !validResults.some(r => r.id === hit.id)) {
+              validResults.unshift(hit);
+            }
+          }
+        }
+      }
+    }
 
     // If promo mode is active and an exact promo card with the target number and name wasn't found in TCGdex
     // (such as Spritzee 115 from MEP), synthesize the promo card and place it at the front!
