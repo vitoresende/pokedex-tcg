@@ -39,13 +39,15 @@ function parsePriceValue(raw: string): number | undefined {
   return !isNaN(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
-export const CardDetailModal: React.FC<CardDetailModalProps> = ({ card, onClose, onNavigateToDeck }) => {
+export const CardDetailModal: React.FC<CardDetailModalProps> = ({ card: cardProp, onClose, onNavigateToDeck }) => {
   const { 
-    cards, toggleCardCollection, updateCardQuantity, notes, 
+    cards, toggleCardCollection, toggleCardFoil, updateCardQuantity, notes, 
     updateCardNote, decks, addCardToDeck, updateCard, deleteCard, 
     selectDeckCardForPokemon, isReadOnly, showToast, syncing 
   } = useCollection();
   const { t, getCardName, getCardSetName, language } = useLanguage();
+  const card = cardProp ? (cards.find(c => c.id === cardProp.id) || cardProp) : null;
+  const isCatalogCard = Boolean(card && cards.some(c => c.id === card.id));
   
   const [localNote, setLocalNote] = useState<string>('');
   const [noteSaved, setNoteSaved] = useState<boolean>(false);
@@ -267,6 +269,19 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({ card, onClose,
     }
   };
 
+  const handleToggleFoil = () => {
+    if (isReadOnly || !card || !isCatalogCard) return;
+    const nextIsFoil = toggleCardFoil(card.id);
+    if (nextIsFoil === null) return;
+    showToast(
+      nextIsFoil
+        ? t('cardDetail.foilEnabledToast', { name: cardName })
+        : t('cardDetail.foilDisabledToast', { name: cardName }),
+      undefined,
+      nextIsFoil ? 'success' : 'info'
+    );
+  };
+
   const handleToggleDeckCard = () => {
     if (isReadOnly || !card) return;
     soundEffects.playClick();
@@ -395,6 +410,37 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({ card, onClose,
               </div>
             </div>
 
+            {/* Holographic / Foil Status Toggle */}
+            <button
+              type="button"
+              onClick={handleToggleFoil}
+              disabled={isReadOnly || !isCatalogCard}
+              title={card.is_foil ? t('cardDetail.removeFoil') : t('cardDetail.markAsFoil')}
+              aria-label={card.is_foil ? t('cardDetail.removeFoil') : t('cardDetail.markAsFoil')}
+              aria-pressed={Boolean(card.is_foil)}
+              className={`w-full mt-2.5 py-2 px-3 rounded-2xl border text-xs font-mono font-bold flex items-center justify-between gap-2 transition-all ${
+                !isReadOnly && isCatalogCard ? 'active:scale-[0.98] cursor-pointer' : 'cursor-default opacity-80'
+              } ${
+                card.is_foil
+                  ? 'bg-yellow-500/20 hover:bg-yellow-500/25 text-yellow-300 border-yellow-400/50 shadow-[0_0_12px_rgba(250,204,21,0.22)]'
+                  : 'bg-pokedex-darker hover:bg-slate-800/90 text-slate-300 border-slate-800 hover:border-slate-700'
+              }`}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Sparkles className={`w-4 h-4 shrink-0 ${card.is_foil ? 'text-yellow-300' : 'text-slate-400'}`} />
+                <span className="truncate">{t('cardDetail.foilToggle')}</span>
+              </div>
+              <span className={`text-[10px] px-2 py-0.5 rounded-md font-mono font-black shrink-0 ${
+                card.is_foil
+                  ? 'bg-yellow-400 text-slate-950 shadow-sm'
+                  : 'bg-slate-800 text-slate-400'
+              }`}>
+                {card.is_foil
+                  ? t('cardDetail.foilActiveBadge')
+                  : (isReadOnly || !isCatalogCard ? t('cardDetail.foilInactiveReadOnly') : t('cardDetail.foilInactiveAction'))}
+              </span>
+            </button>
+
             {/* Image / Scan Correction Trigger & Delete Card (Owner only) */}
             {!isReadOnly && (
               <>
@@ -501,9 +547,20 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({ card, onClose,
                   {t(`filters.types.${card.color_name.toLowerCase()}`) !== `filters.types.${card.color_name.toLowerCase()}` ? t(`filters.types.${card.color_name.toLowerCase()}`) : card.color_name} • {card.card_category === 'Trainer' ? (language === 'pt' ? 'Treinador' : 'Trainer') : card.card_category === 'Energy' ? (language === 'pt' ? 'Energia' : 'Energy') : 'Pokémon'}
                 </span>
                 {card.is_foil && (
-                  <span className="bg-yellow-500/20 text-yellow-300 border border-yellow-400/40 text-[10px] px-2 py-0.5 rounded-full inline-flex items-center gap-1 shrink-0">
-                    <Sparkles className="w-3 h-3 shrink-0" /> {t('cardDetail.foilHolo')}
-                  </span>
+                  !isReadOnly && isCatalogCard ? (
+                    <button
+                      type="button"
+                      onClick={handleToggleFoil}
+                      title={t('cardDetail.removeFoil')}
+                      className="bg-yellow-500/20 hover:bg-yellow-500/30 text-yellow-300 border border-yellow-400/40 text-[10px] px-2 py-0.5 rounded-full inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
+                    >
+                      <Sparkles className="w-3 h-3 shrink-0" /> {t('cardDetail.foilHolo')}
+                    </button>
+                  ) : (
+                    <span className="bg-yellow-500/20 text-yellow-300 border border-yellow-400/40 text-[10px] px-2 py-0.5 rounded-full inline-flex items-center gap-1 shrink-0">
+                      <Sparkles className="w-3 h-3 shrink-0" /> {t('cardDetail.foilHolo')}
+                    </span>
+                  )
                 )}
               </div>
               <h2 className="text-xl font-bold font-sans text-white">{cardName}</h2>
@@ -541,10 +598,17 @@ export const CardDetailModal: React.FC<CardDetailModalProps> = ({ card, onClose,
                 <span className="text-slate-400">{t('cardDetail.condition')}</span>
                 <span className="text-emerald-400 font-bold">{card.quality || 'NM (Near Mint)'}</span>
               </div>
-              <div className="flex justify-between py-1">
+              <div className="flex justify-between py-1 border-b border-slate-800">
                 <span className="text-slate-400">{t('cardDetail.language')}</span>
                 <span className="text-slate-200">
                   {card.language === 'Português' || card.language === 'Portuguese' ? (language === 'pt' ? 'Português' : 'Portuguese') : (language === 'pt' ? 'Inglês' : 'English')}
+                </span>
+              </div>
+              <div className="flex justify-between items-center py-1">
+                <span className="text-slate-400">{t('cardDetail.finish')}</span>
+                <span className={`inline-flex items-center gap-1 font-bold ${card.is_foil ? 'text-yellow-300' : 'text-slate-300'}`}>
+                  {card.is_foil && <Sparkles className="w-3 h-3 shrink-0" />}
+                  <span>{card.is_foil ? t('cardDetail.finishFoil') : t('cardDetail.finishNormal')}</span>
                 </span>
               </div>
             </div>

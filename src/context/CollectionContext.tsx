@@ -86,6 +86,7 @@ interface CollectionContextType {
   setSelectedDeck: (deck: Deck | null) => void;
   updateCardQuantity: (cardId: string, delta: number) => void;
   toggleCardCollection: (cardId: string) => { nextInCollection: boolean; removedMain: boolean } | null;
+  toggleCardFoil: (cardId: string) => boolean | null;
   updateCardNote: (cardId: string, note: string) => void;
   setMuted: (muted: boolean) => void;
   toggleMute: () => void;
@@ -518,6 +519,7 @@ interface LocalCardMeta {
   price_updated_at?: string | null;
   is_deck_card?: boolean;
   is_collection?: boolean;
+  is_foil?: boolean;
   quantity?: number;
   updated_at: string;
 }
@@ -886,7 +888,10 @@ const normalizeCards = (rawCards: Card[], applyLocalMeta: boolean = true): Card[
       if (c.is_deck_card !== undefined) existing.is_deck_card = c.is_deck_card;
       if (c.is_collection !== undefined) existing.is_collection = c.is_collection;
       if (c.updated_at && (!existing.updated_at || c.updated_at > existing.updated_at)) {
+        if (c.is_foil !== undefined) existing.is_foil = Boolean(c.is_foil);
         existing.updated_at = c.updated_at;
+      } else if (!existing.updated_at && !c.updated_at && c.is_foil) {
+        existing.is_foil = true;
       }
     } else {
       seenMap.set(key, c);
@@ -970,6 +975,14 @@ const normalizeCards = (rawCards: Card[], applyLocalMeta: boolean = true): Card[
         }
         if (meta.is_collection !== undefined) {
           nextCard.is_collection = meta.is_collection;
+        }
+        if (meta.is_foil !== undefined) {
+          nextCard.is_foil = meta.is_foil;
+          if (meta.is_foil && !nextCard.extras) {
+            nextCard.extras = 'Foil';
+          } else if (!meta.is_foil && nextCard.extras?.trim().toLowerCase() === 'foil') {
+            nextCard.extras = '';
+          }
         }
         if (meta.quantity !== undefined) {
           nextCard.quantity = meta.quantity;
@@ -1089,6 +1102,15 @@ function mergeCloudCardsWithLocalPending(
       }
       if (meta.is_collection !== undefined && Boolean(nextCard.is_collection) !== Boolean(meta.is_collection)) {
         nextCard.is_collection = meta.is_collection;
+        changed = true;
+      }
+      if (meta.is_foil !== undefined && Boolean(nextCard.is_foil) !== Boolean(meta.is_foil)) {
+        nextCard.is_foil = meta.is_foil;
+        if (meta.is_foil && !nextCard.extras) {
+          nextCard.extras = 'Foil';
+        } else if (!meta.is_foil && nextCard.extras?.trim().toLowerCase() === 'foil') {
+          nextCard.extras = '';
+        }
         changed = true;
       }
       if (meta.quantity !== undefined && nextCard.quantity !== meta.quantity) {
@@ -1816,6 +1838,59 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     return { nextInCollection, removedMain };
   };
 
+  const toggleCardFoil = (cardId: string): boolean | null => {
+    if (isReadOnly) return null;
+    const targetCard = cards.find(c => c.id === cardId);
+    if (!targetCard) return null;
+
+    const nextIsFoil = !targetCard.is_foil;
+    if (nextIsFoil) {
+      soundEffects.playFoilShine();
+    } else {
+      soundEffects.playClick();
+    }
+
+    const nowIso = new Date().toISOString();
+    const resolveExtras = (currentExtras?: string) => {
+      if (nextIsFoil) {
+        return currentExtras || 'Foil';
+      }
+      return currentExtras?.trim().toLowerCase() === 'foil' ? '' : (currentExtras || '');
+    };
+
+    setCards(prev => prev.map(c => {
+      if (c.id === cardId) {
+        const nextCard: Card = {
+          ...c,
+          is_foil: nextIsFoil,
+          extras: resolveExtras(c.extras),
+          updated_at: nowIso
+        };
+        saveLocalCardMeta(nextCard, {
+          is_foil: nextIsFoil,
+          updated_at: nowIso
+        });
+        if (nextCard.id?.startsWith('custom-card-')) {
+          saveLocalAddedCard(nextCard);
+        }
+        return nextCard;
+      }
+      return c;
+    }));
+
+    if (selectedCard && selectedCard.id === cardId) {
+      setSelectedCard(prev => prev ? {
+        ...prev,
+        is_foil: nextIsFoil,
+        extras: resolveExtras(prev.extras),
+        updated_at: nowIso
+      } : null);
+    }
+
+    markLocalMutation();
+    return nextIsFoil;
+  };
+
   const updateCardNote = (cardId: string, note: string) => {
     if (isReadOnly) return;
     setNotes(prev => ({
@@ -1842,10 +1917,12 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const nowIso = new Date().toISOString();
       const nextQuantity = existingCard.quantity + qtyToAdd;
 
+      const nextIsFoil = existingCard.is_foil || !!cardData.is_foil;
       const updatedCard: Card = {
         ...existingCard,
         quantity: nextQuantity,
-        is_foil: existingCard.is_foil || !!cardData.is_foil,
+        is_foil: nextIsFoil,
+        extras: nextIsFoil ? (existingCard.extras || 'Foil') : existingCard.extras,
         image_url: (cardData.image_url && !existingCard.image_url)
           ? cardData.image_url
           : existingCard.image_url,
@@ -1856,7 +1933,11 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (updatedKey && deletedCardsRef.current[updatedKey]) delete deletedCardsRef.current[updatedKey];
       if (updatedCard.id && deletedCardsRef.current[updatedCard.id]) delete deletedCardsRef.current[updatedCard.id];
 
-      saveLocalCardMeta(updatedCard, { quantity: nextQuantity, updated_at: nowIso });
+      saveLocalCardMeta(updatedCard, {
+        quantity: nextQuantity,
+        ...(nextIsFoil !== existingCard.is_foil ? { is_foil: nextIsFoil } : {}),
+        updated_at: nowIso
+      });
       saveLocalAddedCard(updatedCard);
       setCards(prev => prev.map((c, idx) => (idx === existingIndex ? updatedCard : c)));
 
@@ -1897,7 +1978,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       color_bg: colorInfo.bg,
       card_category: cardData.card_category || (colorInfo.name === 'Trainer' ? 'Trainer' : colorInfo.name === 'Energy' ? 'Energy' : 'Pokémon'),
       is_foil: !!cardData.is_foil,
-      extras: cardData.extras || '',
+      extras: cardData.extras || (cardData.is_foil ? 'Foil' : ''),
       comment: cardData.comment || '',
       image_url: cardData.image_url || '',
       local_image: '',
@@ -1917,7 +1998,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (newKey && deletedCardsRef.current[newKey]) delete deletedCardsRef.current[newKey];
     if (newCard.id && deletedCardsRef.current[newCard.id]) delete deletedCardsRef.current[newCard.id];
 
-    saveLocalCardMeta(newCard, { quantity: qtyToAdd, updated_at: nowIso });
+    saveLocalCardMeta(newCard, { quantity: qtyToAdd, is_foil: newCard.is_foil, updated_at: nowIso });
     saveLocalAddedCard(newCard);
     setCards(prev => [newCard, ...prev]);
     markLocalMutation();
@@ -1949,6 +2030,18 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         effectiveData.is_deck_card = false;
       }
 
+      if ('is_foil' in effectiveData) {
+        const nextIsFoil = Boolean(effectiveData.is_foil);
+        effectiveData.is_foil = nextIsFoil;
+        if (!('extras' in effectiveData)) {
+          if (nextIsFoil && !card.extras) {
+            effectiveData.extras = 'Foil';
+          } else if (!nextIsFoil && card.extras?.trim().toLowerCase() === 'foil') {
+            effectiveData.extras = '';
+          }
+        }
+      }
+
       const nextCard: Card = {
         ...card,
         ...effectiveData,
@@ -1973,6 +2066,9 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
       if ('is_collection' in effectiveData) {
         metaPatch.is_collection = Boolean(effectiveData.is_collection);
+      }
+      if ('is_foil' in effectiveData) {
+        metaPatch.is_foil = Boolean(effectiveData.is_foil);
       }
       if ('quantity' in effectiveData && effectiveData.quantity !== undefined) {
         metaPatch.quantity = effectiveData.quantity;
@@ -2847,6 +2943,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         setSelectedDeck,
         updateCardQuantity,
         toggleCardCollection,
+        toggleCardFoil,
         updateCardNote,
         setMuted,
         toggleMute,

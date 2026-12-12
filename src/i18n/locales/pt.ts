@@ -107,6 +107,8 @@ export const pt: TranslationKeys = {
   "cardItem": {
     "removeFromCollection": "Remover da coleção principal",
     "addToCollection": "Adicionar à coleção principal",
+    "markAsFoil": "Marcar como holográfica (Foil / Holo)",
+    "removeFoil": "Remover efeito holográfico (Normal)",
     "deckPrefix": "D"
   },
   "cardDetail": {
@@ -122,6 +124,9 @@ export const pt: TranslationKeys = {
     "rarity": "Raridade:",
     "condition": "Estado de Conservação:",
     "language": "Idioma:",
+    "finish": "Acabamento:",
+    "finishFoil": "Holográfica (Foil)",
+    "finishNormal": "Normal",
     "addToDeck": "Adicionar ao Deck:",
     "added": "Adicionado!",
     "addBtn": "Adicionar",
@@ -131,6 +136,14 @@ export const pt: TranslationKeys = {
     "notesPlaceholder": "Ex: Combo de turno 1 com Mewtwo & Mew-GX, guardar para late-game...",
     "saveCardNote": "Salvar Anotação da Carta",
     "foilHolo": "Foil / Holográfica",
+    "foilToggle": "Holográfica (Foil)",
+    "foilActiveBadge": "✓ HOLO",
+    "foilInactiveAction": "ATIVAR",
+    "foilInactiveReadOnly": "NORMAL",
+    "markAsFoil": "Marcar carta como holográfica",
+    "removeFoil": "Remover efeito holográfico",
+    "foilEnabledToast": "✨ \"{name}\" marcada como Holográfica (Foil)!",
+    "foilDisabledToast": "\"{name}\" atualizada para Normal (sem holográfico)",
     "priceSectionTitle": "Valor de Mercado & Coleção",
     "priceLabel": "Valor (R$)",
     "pricePlaceholder": "Ex: 25,00",

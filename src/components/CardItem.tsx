@@ -1,7 +1,7 @@
 import React from 'react';
 import { Card } from '../types';
 import { HoloCard } from './HoloCard';
-import { BookMarked, Plus, Minus, Layers, Star, CircleDollarSign } from 'lucide-react';
+import { BookMarked, Plus, Minus, Layers, Star, CircleDollarSign, Sparkles } from 'lucide-react';
 import { useCollection } from '../context/CollectionContext';
 import { useLanguage } from '../context/LanguageContext';
 import { soundEffects } from '../services/audio';
@@ -12,9 +12,10 @@ interface CardItemProps {
 }
 
 export const CardItem: React.FC<CardItemProps> = ({ card, onSelect }) => {
-  const { toggleCardCollection, updateCardQuantity, isReadOnly, showToast } = useCollection();
+  const { toggleCardCollection, toggleCardFoil, updateCardQuantity, isReadOnly, showToast } = useCollection();
   const { t, getCardName, getCardSetName, language } = useLanguage();
   const isInCollection = Boolean(card.is_collection);
+  const isFoil = Boolean(card.is_foil);
 
   const cardName = getCardName(card);
   const setName = getCardSetName(card);
@@ -45,6 +46,20 @@ export const CardItem: React.FC<CardItemProps> = ({ card, onSelect }) => {
     }
   };
 
+  const handleFoilClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isReadOnly) return;
+    const nextIsFoil = toggleCardFoil(card.id);
+    if (nextIsFoil === null) return;
+    showToast(
+      nextIsFoil
+        ? t('cardDetail.foilEnabledToast', { name: cardName })
+        : t('cardDetail.foilDisabledToast', { name: cardName }),
+      undefined,
+      nextIsFoil ? 'success' : 'info'
+    );
+  };
+
   return (
     <div 
       onClick={handleCardClick}
@@ -56,26 +71,50 @@ export const CardItem: React.FC<CardItemProps> = ({ card, onSelect }) => {
     >
       {/* Card Visual / 3D Art */}
       <div className="aspect-[2.5/3.5] w-full relative mb-2">
-        <HoloCard card={card} className="w-full h-full" />
+        <HoloCard card={card} className="w-full h-full" hideFoilBadge />
         
-        {/* Main Collection Button / Indicator */}
-        {(!isReadOnly || isInCollection) && (
-          <button
-            onClick={handleCollectionClick}
-            disabled={isReadOnly}
-            title={isInCollection ? t('cardItem.removeFromCollection') : t('cardItem.addToCollection')}
-            aria-label={isInCollection ? t('cardItem.removeFromCollection') : t('cardItem.addToCollection')}
-            className={`absolute top-2 left-2 z-30 p-1.5 rounded-full backdrop-blur-md border transition-transform ${
-              !isReadOnly ? 'active:scale-90' : 'cursor-default'
-            } ${
-              isInCollection 
-                ? 'bg-indigo-500/95 text-white border-indigo-300/60 shadow-[0_0_8px_rgba(99,102,241,0.5)]' 
-                : 'bg-black/60 text-slate-300 hover:text-white border-white/10'
-            }`}
-          >
-            <BookMarked className="w-3.5 h-3.5" />
-          </button>
-        )}
+        {/* Top-left Quick Actions: Collection & Holographic Toggle */}
+        <div className="absolute top-2 left-2 z-30 flex flex-col gap-1.5">
+          {(!isReadOnly || isInCollection) && (
+            <button
+              type="button"
+              onClick={handleCollectionClick}
+              disabled={isReadOnly}
+              title={isInCollection ? t('cardItem.removeFromCollection') : t('cardItem.addToCollection')}
+              aria-label={isInCollection ? t('cardItem.removeFromCollection') : t('cardItem.addToCollection')}
+              aria-pressed={isInCollection}
+              className={`p-1.5 rounded-full backdrop-blur-md border transition-transform ${
+                !isReadOnly ? 'active:scale-90' : 'cursor-default'
+              } ${
+                isInCollection 
+                  ? 'bg-indigo-500/95 text-white border-indigo-300/60 shadow-[0_0_8px_rgba(99,102,241,0.5)]' 
+                  : 'bg-black/60 text-slate-300 hover:text-white border-white/10'
+              }`}
+            >
+              <BookMarked className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          {(!isReadOnly || isFoil) && (
+            <button
+              type="button"
+              onClick={handleFoilClick}
+              disabled={isReadOnly}
+              title={isFoil ? t('cardItem.removeFoil') : t('cardItem.markAsFoil')}
+              aria-label={isFoil ? t('cardItem.removeFoil') : t('cardItem.markAsFoil')}
+              aria-pressed={isFoil}
+              className={`p-1.5 rounded-full backdrop-blur-md border transition-transform ${
+                !isReadOnly ? 'active:scale-90' : 'cursor-default'
+              } ${
+                isFoil
+                  ? 'bg-yellow-400/95 text-slate-950 border-yellow-200/80 shadow-[0_0_8px_rgba(250,204,21,0.65)]'
+                  : 'bg-black/60 text-slate-300 hover:text-yellow-300 border-white/10'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
 
         {/* Chosen Main Card Star Badge */}
         {card.is_deck_card && (
