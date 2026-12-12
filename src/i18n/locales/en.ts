@@ -105,6 +105,8 @@ export const en = {
   "cardItem": {
     "removeFromCollection": "Remove from main collection",
     "addToCollection": "Add to main collection",
+    "markAsFoil": "Mark as holographic (Foil / Holo)",
+    "removeFoil": "Remove holographic effect (Normal)",
     "deckPrefix": "D"
   },
   "cardDetail": {
@@ -120,6 +122,9 @@ export const en = {
     "rarity": "Rarity:",
     "condition": "Condition:",
     "language": "Language:",
+    "finish": "Finish:",
+    "finishFoil": "Holographic (Foil)",
+    "finishNormal": "Normal",
     "addToDeck": "Add to Deck:",
     "added": "Added!",
     "addBtn": "Add",
@@ -129,6 +134,14 @@ export const en = {
     "notesPlaceholder": "Ex: Turn 1 combo with Mewtwo & Mew-GX, save for late-game...",
     "saveCardNote": "Save Card Note",
     "foilHolo": "Foil / Holo",
+    "foilToggle": "Holographic (Foil)",
+    "foilActiveBadge": "✓ HOLO",
+    "foilInactiveAction": "ENABLE",
+    "foilInactiveReadOnly": "NORMAL",
+    "markAsFoil": "Mark card as holographic",
+    "removeFoil": "Remove holographic status",
+    "foilEnabledToast": "✨ \"{name}\" marked as Holographic (Foil)!",
+    "foilDisabledToast": "\"{name}\" updated to Normal (non-holographic)",
     "priceSectionTitle": "Market & Collection Value",
     "priceLabel": "Value ($)",
     "pricePlaceholder": "Ex: 25.00",

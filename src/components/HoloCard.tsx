@@ -9,6 +9,7 @@ interface HoloCardProps {
   card: Card;
   className?: string;
   isDetailed?: boolean;
+  hideFoilBadge?: boolean;
 }
 
 // Mapeamento específico e inequívoco para cada tipo de Carta de Energia Básica
@@ -24,7 +25,7 @@ const BASIC_ENERGY_FILES: Record<string, { file: string; url: string; sveNum: st
   'Y': { file: 'sm1_169.png', url: 'https://images.pokemontcg.io/sm1/169.png', sveNum: '169' }
 };
 
-export const HoloCard: React.FC<HoloCardProps> = ({ card, className = '', isDetailed = false }) => {
+export const HoloCard: React.FC<HoloCardProps> = ({ card, className = '', isDetailed = false, hideFoilBadge = false }) => {
   const [imageErrorLevel, setImageErrorLevel] = useState<number>(0);
   const [resolvedOnlineUrl, setResolvedOnlineUrl] = useState<string | null>(null);
   const [rotateX, setRotateX] = useState<number>(0);
@@ -476,7 +477,7 @@ export const HoloCard: React.FC<HoloCardProps> = ({ card, className = '', isDeta
         )}
 
         {/* Foil Badge Icon */}
-        {card.is_foil && (
+        {card.is_foil && !hideFoilBadge && (
           <div className="absolute top-2 right-2 z-20 bg-black/70 backdrop-blur-md p-1 rounded-full border border-yellow-400/60 shadow-md">
             <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
           </div>
