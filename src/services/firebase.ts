@@ -48,7 +48,10 @@ try {
   }
   auth = getAuth(app);
   try {
-    db = initializeFirestore(app, { ignoreUndefinedProperties: true });
+    db = initializeFirestore(app, {
+      ignoreUndefinedProperties: true,
+      experimentalAutoDetectLongPolling: true
+    });
   } catch {
     db = getFirestore(app);
   }
@@ -167,33 +170,50 @@ export async function syncUserCollectionToFirestore(
     const timestamp = new Date().toISOString();
     const { clientId, ...rest } = data;
     const cleanData = sanitizeForFirestore(rest);
-    const userRef = doc(db, 'users', userId);
-    await setDoc(userRef, {
+
+    // Guard against Firestore's 1 MiB single-document hard limit:
+    // If payload approaches limit, drop redundant `quantities` mirror (cards[] already stores quantity).
+    const payloadToWrite: Record<string, any> = {
       ...cleanData,
       ...(clientId ? { lastClientId: clientId } : {}),
       lastUpdated: timestamp
-    }, { merge: true });
+    };
+    const approxBytes = new Blob([JSON.stringify(payloadToWrite)]).size;
+    if (approxBytes > 750_000 && payloadToWrite.quantities && Array.isArray(payloadToWrite.cards) && payloadToWrite.cards.length > 0) {
+      delete payloadToWrite.quantities;
+      console.warn(`[Firestore Sync] Payload large (${Math.round(approxBytes / 1024)} KB); omitted redundant quantities map.`);
+    }
+
+    const userRef = doc(db, 'users', userId);
+    await setDoc(userRef, payloadToWrite, { merge: true });
 
     if (cleanData.shareToken) {
       try {
         const sharedRef = doc(db, 'shared_collections', cleanData.shareToken);
-        await setDoc(sharedRef, {
+        const sharedPayload: Record<string, any> = {
           ownerUid: userId,
           ownerName: cleanData.ownerName || 'Treinador Pokémon',
-          quantities: cleanData.quantities,
           notes: cleanData.notes,
           ...(cleanData.favorites !== undefined ? { favorites: cleanData.favorites } : {}),
           decks: cleanData.decks || [],
           cards: cleanData.cards || [],
           lastUpdated: timestamp
-        }, { merge: true });
+        };
+        if (payloadToWrite.quantities) {
+          sharedPayload.quantities = payloadToWrite.quantities;
+        }
+        await setDoc(sharedRef, sharedPayload, { merge: true });
       } catch (sharedErr) {
         console.warn('Could not mirror update to shared_collections:', sharedErr);
       }
     }
     return true;
-  } catch (error) {
+  } catch (error: any) {
     console.error('Error syncing to Firestore:', error);
+    const msg = String(error?.message || '');
+    if (/maximum allowed size|1,048,576|exceeds/i.test(msg)) {
+      throw new Error('Limite de tamanho do documento Firestore (1 MB) excedido ao sincronizar.');
+    }
     throw error;
   }
 }

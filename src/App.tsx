@@ -76,13 +76,18 @@ const MainLayout: React.FC = () => {
     if (!remoteUpdate || syncing || autoUpdateTriggeredRef.current) return;
     if (hasAttemptedAutoUpdateFor(remoteUpdate)) return;
 
-    autoUpdateTriggeredRef.current = true;
     setIsAutoUpdating(true);
     const timer = setTimeout(() => {
+      autoUpdateTriggeredRef.current = true;
       forceAppUpdateAndClearCache(remoteUpdate);
     }, 350);
 
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      if (!autoUpdateTriggeredRef.current) {
+        setIsAutoUpdating(false);
+      }
+    };
   }, [remoteUpdate, syncing]);
 
   const handleNavigateToDeck = (_deckId: string) => {

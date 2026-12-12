@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Volume2, VolumeX, ShieldCheck, ShieldAlert, Sparkles, User as UserIcon, Globe, Eye, LogOut } from 'lucide-react';
+import { Volume2, VolumeX, ShieldCheck, ShieldAlert, Sparkles, User as UserIcon, Globe, Eye, LogOut, Cloud, CloudOff, RefreshCw } from 'lucide-react';
 import { useCollection } from '../context/CollectionContext';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
@@ -11,7 +11,7 @@ interface PokedexHeaderProps {
 }
 
 export const PokedexHeader: React.FC<PokedexHeaderProps> = ({ onNavigateToAuth }) => {
-  const { isMuted, toggleMute, isReadOnly, sharedOwnerName } = useCollection();
+  const { isMuted, toggleMute, isReadOnly, sharedOwnerName, syncStatus, syncError, syncing, syncToCloud } = useCollection();
   const { user, isAllowed, exitGuestMode } = useAuth();
   const { language, setLanguage, t } = useLanguage();
   const [photoError, setPhotoError] = useState<boolean>(false);
@@ -70,8 +70,41 @@ export const PokedexHeader: React.FC<PokedexHeaderProps> = ({ onNavigateToAuth }
           </div>
         </div>
 
-        {/* Action Controls: Language, Audio & User Profile */}
+        {/* Action Controls: Cloud Sync Status, Language, Audio & User Profile */}
         <div className="flex items-center space-x-2">
+          {/* Live Cloud Sync Indicator */}
+          {!isReadOnly && user && isAllowed && (
+            <button
+              onClick={syncStatus === 'error' ? () => { syncToCloud(); } : onNavigateToAuth}
+              title={
+                syncStatus === 'error'
+                  ? (syncError || 'Erro ao sincronizar na nuvem — clique para tentar novamente')
+                  : syncing || syncStatus === 'syncing'
+                    ? (language === 'pt' ? 'Sincronizando com a nuvem...' : 'Syncing to cloud...')
+                    : (language === 'pt' ? 'Sincronizado na nuvem' : 'Synced with cloud')
+              }
+              aria-label="Cloud sync status"
+              className={`h-9 px-2 rounded-lg flex items-center space-x-1 border transition-all active:scale-95 text-[11px] font-mono font-bold ${
+                syncStatus === 'error'
+                  ? 'bg-red-950/90 hover:bg-red-900 text-red-200 border-red-400/70 animate-pulse'
+                  : syncing || syncStatus === 'syncing'
+                    ? 'bg-cyan-950/80 text-cyan-200 border-cyan-400/50'
+                    : 'bg-pokedex-darkred/80 hover:bg-pokedex-darkred text-emerald-300 border-white/20'
+              }`}
+            >
+              {syncStatus === 'error' ? (
+                <CloudOff className="w-3.5 h-3.5 text-red-300 shrink-0" />
+              ) : syncing || syncStatus === 'syncing' ? (
+                <RefreshCw className="w-3.5 h-3.5 text-cyan-300 animate-spin shrink-0" />
+              ) : (
+                <Cloud className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              )}
+              {syncStatus === 'error' && (
+                <span className="hidden sm:inline">{language === 'pt' ? 'Erro Sync' : 'Sync Err'}</span>
+              )}
+            </button>
+          )}
+
           {/* Quick Language Toggle Pill */}
           <button
             onClick={handleToggleLanguage}
@@ -160,6 +193,29 @@ export const PokedexHeader: React.FC<PokedexHeaderProps> = ({ onNavigateToAuth }
             >
               <LogOut className="w-3 h-3" />
               <span>{t('profile.exitVisitorBtn')}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Visible Cloud Sync Error Banner (ensures sync failures are never silent) */}
+      {!isReadOnly && user && isAllowed && syncStatus === 'error' && (
+        <div className="bg-red-950/95 border-t border-red-500/50 px-4 py-1.5">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 text-xs font-mono">
+            <div className="flex items-center space-x-2 text-red-200 truncate">
+              <CloudOff className="w-3.5 h-3.5 text-red-400 shrink-0" />
+              <span className="truncate font-bold">
+                {language === 'pt'
+                  ? `Erro na sincronização: ${syncError || 'verifique sua conexão'}`
+                  : `Sync error: ${syncError || 'check your connection'}`}
+              </span>
+            </div>
+            <button
+              onClick={() => syncToCloud()}
+              className="shrink-0 bg-red-600 hover:bg-red-500 text-white px-2.5 py-0.5 rounded-lg border border-red-400/50 flex items-center space-x-1 text-[11px] font-bold transition-colors"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>{language === 'pt' ? 'Tentar agora' : 'Retry'}</span>
             </button>
           </div>
         </div>

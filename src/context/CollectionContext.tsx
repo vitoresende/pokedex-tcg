@@ -1006,7 +1006,7 @@ const normalizeCards = (rawCards: Card[], applyLocalMeta: boolean = true): Card[
 function mergeCloudCardsWithLocalPending(
   rawCloudCards: Card[],
   rawCloudDeletedCards: Record<string, string> | undefined,
-  options?: { ignoreLocalOutbox?: boolean }
+  options?: { ignoreLocalOutbox?: boolean; localCards?: Card[] }
 ): {
   mergedCards: Card[];
   mergedDeletedCards: Record<string, string>;
@@ -1057,7 +1057,17 @@ function mergeCloudCardsWithLocalPending(
     return true;
   });
 
-  // 2. Apply strictly newer pending local metadata edits (quantity, price, main card & collection toggles)
+  // 2. Apply strictly newer pending local metadata edits (quantity, price, main card, collection & foil toggles)
+  const localCardsByKey = new Map<string, Card>();
+  if (Array.isArray(options?.localCards)) {
+    for (const lc of options.localCards) {
+      if (!lc) continue;
+      const lKey = getCardCanonicalKey(lc);
+      if (lKey) localCardsByKey.set(lKey, lc);
+      if (lc.id) localCardsByKey.set(lc.id, lc);
+    }
+  }
+
   merged = merged.map((c) => {
     const cKey = getCardCanonicalKey(c);
     const legacyKey = getCardLegacyKey(c);
@@ -1066,65 +1076,126 @@ function mergeCloudCardsWithLocalPending(
       localMetaMap[c.id] ||
       (legacyKey === cKey ? localMetaMap[legacyKey] : undefined);
 
-    if (!meta || !meta.updated_at) return c;
+    const localMatch = localCardsByKey.get(cKey) || (c.id ? localCardsByKey.get(c.id) : undefined);
 
-    const metaTime = new Date(meta.updated_at).getTime() || 0;
-    const cardTime = c.updated_at ? (new Date(c.updated_at).getTime() || 0) : 0;
+    let workingCard = c;
+    const cloudTime = c.updated_at ? (new Date(c.updated_at).getTime() || 0) : 0;
 
-    if (metaTime > cardTime) {
-      const nextCard: Card = {
-        ...c,
-        updated_at: meta.updated_at
-      };
-      let changed = false;
+    // 2a. Rescue strictly newer edits still present in localCards (e.g. from localStorage before outbox fix)
+    if (localMatch && localMatch.updated_at) {
+      const localTime = new Date(localMatch.updated_at).getTime() || 0;
+      if (localTime > cloudTime) {
+        const nextCard: Card = {
+          ...workingCard,
+          updated_at: localMatch.updated_at
+        };
+        let changed = false;
 
-      if (meta.price !== undefined) {
-        if (meta.price === null && nextCard.price !== undefined) {
-          delete nextCard.price;
-          changed = true;
-        } else if (meta.price !== null && nextCard.price !== meta.price) {
-          nextCard.price = meta.price;
-          changed = true;
-        }
-      }
-      if (meta.price_updated_at !== undefined) {
-        if (meta.price_updated_at === null && nextCard.price_updated_at !== undefined) {
-          delete nextCard.price_updated_at;
-          changed = true;
-        } else if (meta.price_updated_at !== null && nextCard.price_updated_at !== meta.price_updated_at) {
-          nextCard.price_updated_at = meta.price_updated_at;
+        if (Boolean(nextCard.is_collection) !== Boolean(localMatch.is_collection)) {
+          nextCard.is_collection = Boolean(localMatch.is_collection);
           changed = true;
         }
-      }
-      if (meta.is_deck_card !== undefined && Boolean(nextCard.is_deck_card) !== Boolean(meta.is_deck_card)) {
-        nextCard.is_deck_card = meta.is_deck_card;
-        changed = true;
-      }
-      if (meta.is_collection !== undefined && Boolean(nextCard.is_collection) !== Boolean(meta.is_collection)) {
-        nextCard.is_collection = meta.is_collection;
-        changed = true;
-      }
-      if (meta.is_foil !== undefined && Boolean(nextCard.is_foil) !== Boolean(meta.is_foil)) {
-        nextCard.is_foil = meta.is_foil;
-        if (meta.is_foil && !nextCard.extras) {
-          nextCard.extras = 'Foil';
-        } else if (!meta.is_foil && nextCard.extras?.trim().toLowerCase() === 'foil') {
-          nextCard.extras = '';
+        if (Boolean(nextCard.is_deck_card) !== Boolean(localMatch.is_deck_card)) {
+          nextCard.is_deck_card = Boolean(localMatch.is_deck_card);
+          changed = true;
         }
-        changed = true;
-      }
-      if (meta.quantity !== undefined && nextCard.quantity !== meta.quantity) {
-        nextCard.quantity = meta.quantity;
-        changed = true;
-      }
+        if (Boolean(nextCard.is_foil) !== Boolean(localMatch.is_foil)) {
+          nextCard.is_foil = Boolean(localMatch.is_foil);
+          if (nextCard.is_foil && !nextCard.extras) {
+            nextCard.extras = 'Foil';
+          } else if (!nextCard.is_foil && nextCard.extras?.trim().toLowerCase() === 'foil') {
+            nextCard.extras = '';
+          }
+          changed = true;
+        }
+        if (nextCard.quantity !== localMatch.quantity) {
+          nextCard.quantity = localMatch.quantity;
+          changed = true;
+        }
+        if (nextCard.price !== localMatch.price) {
+          if (localMatch.price === undefined || localMatch.price === null) {
+            delete nextCard.price;
+          } else {
+            nextCard.price = localMatch.price;
+          }
+          changed = true;
+        }
+        if (nextCard.price_updated_at !== localMatch.price_updated_at) {
+          if (!localMatch.price_updated_at) {
+            delete nextCard.price_updated_at;
+          } else {
+            nextCard.price_updated_at = localMatch.price_updated_at;
+          }
+          changed = true;
+        }
 
-      if (changed) {
-        needsPushBack = true;
-        return nextCard;
+        if (changed) {
+          needsPushBack = true;
+          workingCard = nextCard;
+        }
       }
     }
 
-    return c;
+    // 2b. Apply strictly newer pending localMeta outbox entries on top
+    if (meta && meta.updated_at) {
+      const metaTime = new Date(meta.updated_at).getTime() || 0;
+      const workingTime = workingCard.updated_at ? (new Date(workingCard.updated_at).getTime() || 0) : 0;
+
+      if (metaTime > workingTime) {
+        const nextCard: Card = {
+          ...workingCard,
+          updated_at: meta.updated_at
+        };
+        let changed = false;
+
+        if (meta.price !== undefined) {
+          if (meta.price === null && nextCard.price !== undefined) {
+            delete nextCard.price;
+            changed = true;
+          } else if (meta.price !== null && nextCard.price !== meta.price) {
+            nextCard.price = meta.price;
+            changed = true;
+          }
+        }
+        if (meta.price_updated_at !== undefined) {
+          if (meta.price_updated_at === null && nextCard.price_updated_at !== undefined) {
+            delete nextCard.price_updated_at;
+            changed = true;
+          } else if (meta.price_updated_at !== null && nextCard.price_updated_at !== meta.price_updated_at) {
+            nextCard.price_updated_at = meta.price_updated_at;
+            changed = true;
+          }
+        }
+        if (meta.is_deck_card !== undefined && Boolean(nextCard.is_deck_card) !== Boolean(meta.is_deck_card)) {
+          nextCard.is_deck_card = meta.is_deck_card;
+          changed = true;
+        }
+        if (meta.is_collection !== undefined && Boolean(nextCard.is_collection) !== Boolean(meta.is_collection)) {
+          nextCard.is_collection = meta.is_collection;
+          changed = true;
+        }
+        if (meta.is_foil !== undefined && Boolean(nextCard.is_foil) !== Boolean(meta.is_foil)) {
+          nextCard.is_foil = meta.is_foil;
+          if (meta.is_foil && !nextCard.extras) {
+            nextCard.extras = 'Foil';
+          } else if (!meta.is_foil && nextCard.extras?.trim().toLowerCase() === 'foil') {
+            nextCard.extras = '';
+          }
+          changed = true;
+        }
+        if (meta.quantity !== undefined && nextCard.quantity !== meta.quantity) {
+          nextCard.quantity = meta.quantity;
+          changed = true;
+        }
+
+        if (changed) {
+          needsPushBack = true;
+          workingCard = nextCard;
+        }
+      }
+    }
+
+    return workingCard;
   });
 
   // 3. Merge pending locally added/updated cards (unless beaten by a newer cloud deletion tombstone)
@@ -1236,7 +1307,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const [toastNotification, setToastNotification] = useState<ToastNotification | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Sync coordination refs (prevent stale closures & echo loops across devices/PWA)
+  // Sync coordination refs (prevent stale closures, overlapping writes & echo loops across devices/PWA)
   const clientIdRef = useRef<string>(`client-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`);
   const cardsRef = useRef<Card[]>(cards);
   const decksRef = useRef<Deck[]>(decks);
@@ -1245,6 +1316,11 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   const deletedCardsRef = useRef<Record<string, string>>({});
   const isInitializedFromCloudRef = useRef<boolean>(false);
   const isWritingToCloudRef = useRef<boolean>(false);
+  const writeInFlightPromiseRef = useRef<Promise<boolean> | null>(null);
+  const localMutationSeqRef = useRef<number>(0);
+  const syncedMutationSeqRef = useRef<number>(0);
+  const lastAppliedCloudUpdatedMsRef = useRef<number>(0);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastResumeRefreshRef = useRef<number>(0);
 
   cardsRef.current = cards;
@@ -1253,7 +1329,12 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   selectedCardRef.current = selectedCard;
   isInitializedFromCloudRef.current = isInitializedFromCloud;
 
+  const hasUnsyncedLocalChanges = useCallback(() => {
+    return localMutationSeqRef.current > syncedMutationSeqRef.current;
+  }, []);
+
   const markLocalMutation = useCallback(() => {
+    localMutationSeqRef.current += 1;
     try {
       if (typeof window !== 'undefined') {
         localStorage.setItem(LOCAL_DIRTY_FLAG_KEY, 'true');
@@ -1261,7 +1342,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     } catch {
       // ignore
     }
-    setLocalMutationVersion(v => v + 1);
+    setLocalMutationVersion(localMutationSeqRef.current);
   }, []);
 
   const showToast = useCallback((message: string, subMessage?: string, type: 'success' | 'info' = 'success') => {
@@ -1404,8 +1485,25 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
   // Apply an authoritative Firestore document to local state safely (merging only pending local outbox changes)
   const applyCloudDocument = useCallback((
     data: Record<string, any>,
-    options?: { ignoreLocalOutbox?: boolean }
+    options?: { ignoreLocalOutbox?: boolean; forceApply?: boolean }
   ): { mergedCards: Card[]; mergedDeletedCards: Record<string, string>; needsPushBack: boolean } => {
+    const incomingUpdatedMs = data.lastUpdated ? (new Date(data.lastUpdated).getTime() || 0) : 0;
+
+    // Never roll state backward to an older/cached cloud snapshot
+    if (
+      !options?.forceApply &&
+      !options?.ignoreLocalOutbox &&
+      incomingUpdatedMs > 0 &&
+      lastAppliedCloudUpdatedMsRef.current > 0 &&
+      incomingUpdatedMs < lastAppliedCloudUpdatedMsRef.current
+    ) {
+      return {
+        mergedCards: cardsRef.current,
+        mergedDeletedCards: deletedCardsRef.current,
+        needsPushBack: false
+      };
+    }
+
     let nextCards: Card[] = cardsRef.current;
     let mergedDeletedCards: Record<string, string> = { ...deletedCardsRef.current };
     let needsPushBack = false;
@@ -1414,7 +1512,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       const mergeResult = mergeCloudCardsWithLocalPending(
         data.cards as Card[],
         data.deletedCards as Record<string, string> | undefined,
-        options
+        { ...options, localCards: cardsRef.current }
       );
       nextCards = mergeResult.mergedCards;
       mergedDeletedCards = mergeResult.mergedDeletedCards;
@@ -1464,22 +1562,27 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       setActiveShareToken(nextToken);
     }
 
+    if (incomingUpdatedMs > lastAppliedCloudUpdatedMsRef.current || options?.forceApply) {
+      lastAppliedCloudUpdatedMsRef.current = incomingUpdatedMs || Date.now();
+    }
+
     setLastSyncedAt(data.lastUpdated ? new Date(data.lastUpdated) : new Date());
     setSyncStatus('synced');
     setSyncError(null);
 
     if (options?.ignoreLocalOutbox) {
+      syncedMutationSeqRef.current = localMutationSeqRef.current;
       clearLocalSyncOutbox();
     } else if (needsPushBack) {
       // Push merged pending local additions/edits/deletions up to Firestore
       markLocalMutation();
-    } else if (!isLocalDirtyFlagSet()) {
+    } else if (!hasUnsyncedLocalChanges() && !isLocalDirtyFlagSet()) {
       // Cloud and local are cleanly aligned — remove any stale legacy outbox entries
       clearLocalSyncOutbox();
     }
 
     return { mergedCards: nextCards, mergedDeletedCards, needsPushBack };
-  }, [markLocalMutation]);
+  }, [markLocalMutation, hasUnsyncedLocalChanges]);
 
   // Load & subscribe in real time to shared collection when visiting via ?share=TOKEN
   useEffect(() => {
@@ -1552,7 +1655,73 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     };
   }, [guestShareToken]);
 
-  // Real-time Firestore sync + authoritative initial server load + PWA foreground resume refresh
+  // Serialized single-flight Firestore flush: guarantees rapid edits never race,
+  // never prematurely wipe the local outbox, and always flush the newest state.
+  const flushPendingSyncToCloud = useCallback(async (): Promise<boolean> => {
+    if (isReadOnly || !isInitializedFromCloudRef.current || !user?.uid || !isAllowed) {
+      return false;
+    }
+    if (writeInFlightPromiseRef.current) {
+      return writeInFlightPromiseRef.current;
+    }
+
+    const run = (async (): Promise<boolean> => {
+      isWritingToCloudRef.current = true;
+      setSyncStatus('syncing');
+      setSyncing(true);
+
+      try {
+        while (localMutationSeqRef.current > syncedMutationSeqRef.current || isLocalDirtyFlagSet()) {
+          const targetSeq = localMutationSeqRef.current;
+          const currentCards = cardsRef.current;
+          const quantities: Record<string, number> = {};
+          currentCards.forEach(c => { quantities[c.id] = c.quantity; });
+          const ownerName = user.displayName || user.email?.split('@')[0] || 'Treinador Pokémon';
+
+          await syncUserCollectionToFirestore(user.uid, {
+            quantities,
+            notes: notesRef.current,
+            decks: decksRef.current,
+            cards: currentCards,
+            deletedCards: pruneDeletedCardsMap(deletedCardsRef.current),
+            shareToken: activeShareTokenRef.current,
+            ownerName,
+            clientId: clientIdRef.current
+          });
+
+          syncedMutationSeqRef.current = Math.max(syncedMutationSeqRef.current, targetSeq);
+          lastAppliedCloudUpdatedMsRef.current = Math.max(lastAppliedCloudUpdatedMsRef.current, Date.now());
+
+          // ONLY clear local outbox if NO newer edits happened while this write was in flight!
+          if (localMutationSeqRef.current === targetSeq) {
+            clearLocalSyncOutbox();
+            break;
+          }
+          // Otherwise loop immediately to flush the newer edits!
+        }
+
+        setSyncStatus('synced');
+        setSyncError(null);
+        setSyncing(false);
+        setLastSyncedAt(new Date());
+        return true;
+      } catch (err: any) {
+        console.error('Auto-sync to Firestore error:', err);
+        setSyncStatus('error');
+        setSyncError(err?.message || 'Erro ao enviar alterações para o Cloud Firestore');
+        setSyncing(false);
+        return false;
+      } finally {
+        isWritingToCloudRef.current = false;
+        writeInFlightPromiseRef.current = null;
+      }
+    })();
+
+    writeInFlightPromiseRef.current = run;
+    return run;
+  }, [isReadOnly, user?.uid, user?.displayName, user?.email, isAllowed]);
+
+  // Real-time Firestore sync + authoritative initial server load + PWA foreground/background lifecycle
   useEffect(() => {
     if (guestShareToken || !user?.uid || !isAllowed) {
       setIsInitializedFromCloud(false);
@@ -1564,6 +1733,12 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     const uid = user.uid;
 
     async function loadCloudDataFromServer(isInitialBoot: boolean) {
+      // Never pull stale cloud data over actively queued local edits (unless initial boot)
+      if (!isInitialBoot && (isWritingToCloudRef.current || hasUnsyncedLocalChanges())) {
+        await flushPendingSyncToCloud();
+        return;
+      }
+
       try {
         if (isInitialBoot) {
           setSyncStatus('syncing');
@@ -1597,6 +1772,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
             isWritingToCloudRef.current = false;
           }
           clearLocalSyncOutbox();
+          lastAppliedCloudUpdatedMsRef.current = Date.now();
           setLastSyncedAt(new Date());
           setSyncStatus('synced');
           setSyncError(null);
@@ -1623,11 +1799,18 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     // Real-time listener: automatically receives updates from other devices (desktop <-> mobile PWA)
     const unsubscribe = subscribeUserCollectionFromFirestore(
       uid,
-      ({ exists, data, hasPendingWrites }) => {
+      ({ exists, data, fromCache, hasPendingWrites }) => {
         if (!isMounted || !exists || !data) return;
-        // Skip local optimistic echo while this tab is actively writing
+        // Skip local optimistic echo or stale cache when we already have authoritative server data
         if (hasPendingWrites) return;
-        if (data.lastClientId === clientIdRef.current && isWritingToCloudRef.current) return;
+        if (fromCache && lastAppliedCloudUpdatedMsRef.current > 0) return;
+
+        // If this device is writing or has newer unsynced edits queued, ignore echoes from our own clientId
+        if (data.lastClientId === clientIdRef.current && (isWritingToCloudRef.current || hasUnsyncedLocalChanges())) {
+          return;
+        }
+        // If we are actively writing, let the write finish cleanly before applying remote state
+        if (isWritingToCloudRef.current) return;
 
         applyCloudDocument(data);
         if (!isInitializedFromCloudRef.current) {
@@ -1644,50 +1827,73 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       }
     );
 
-    // PWA & mobile browser resume handlers: force server refresh when app wakes up from background
-    const handleResumeRefresh = () => {
-      if (document.visibilityState === 'hidden') return;
+    // PWA & desktop lifecycle handlers:
+    // - When going to background (hidden/pagehide), flush any pending debounced edits immediately!
+    // - When returning to foreground (visible/focus/pageshow), pull fresh server state (or flush first if dirty).
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'hidden') {
+        if (hasUnsyncedLocalChanges() && isInitializedFromCloudRef.current) {
+          if (debounceTimerRef.current) {
+            clearTimeout(debounceTimerRef.current);
+            debounceTimerRef.current = null;
+          }
+          flushPendingSyncToCloud();
+        }
+        return;
+      }
       const now = Date.now();
       if (now - lastResumeRefreshRef.current < 2000) return;
       lastResumeRefreshRef.current = now;
       loadCloudDataFromServer(false);
     };
 
-    const handleOnline = () => {
-      lastResumeRefreshRef.current = Date.now();
-      loadCloudDataFromServer(false).then(() => {
-        if (isMounted && isInitializedFromCloudRef.current && isLocalDirtyFlagSet()) {
-          setLocalMutationVersion(v => v + 1);
+    const handlePageHide = () => {
+      if (hasUnsyncedLocalChanges() && isInitializedFromCloudRef.current) {
+        if (debounceTimerRef.current) {
+          clearTimeout(debounceTimerRef.current);
+          debounceTimerRef.current = null;
         }
-      });
+        flushPendingSyncToCloud();
+      }
     };
 
-    document.addEventListener('visibilitychange', handleResumeRefresh);
-    window.addEventListener('focus', handleResumeRefresh);
-    window.addEventListener('pageshow', handleResumeRefresh);
+    const handleOnline = () => {
+      lastResumeRefreshRef.current = Date.now();
+      if (hasUnsyncedLocalChanges() && isInitializedFromCloudRef.current) {
+        flushPendingSyncToCloud();
+      } else {
+        loadCloudDataFromServer(false);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('pageshow', handleVisibilityOrFocus);
+    window.addEventListener('pagehide', handlePageHide);
     window.addEventListener('online', handleOnline);
 
-    // Periodic safety refresh (45s) while visible so mobile PWAs self-sync even if OS suspends WebSockets
+    // Periodic safety refresh (30s) while visible so mobile PWAs self-sync even if OS suspends WebSockets
     const safetyInterval = setInterval(() => {
       if (!isMounted || document.visibilityState === 'hidden' || isWritingToCloudRef.current) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-      loadCloudDataFromServer(false).then(() => {
-        if (isMounted && isInitializedFromCloudRef.current && isLocalDirtyFlagSet()) {
-          setLocalMutationVersion(v => v + 1);
-        }
-      });
-    }, 45000);
+      if (hasUnsyncedLocalChanges() && isInitializedFromCloudRef.current) {
+        flushPendingSyncToCloud();
+      } else {
+        loadCloudDataFromServer(false);
+      }
+    }, 30000);
 
     return () => {
       isMounted = false;
       unsubscribe();
       clearInterval(safetyInterval);
-      document.removeEventListener('visibilitychange', handleResumeRefresh);
-      window.removeEventListener('focus', handleResumeRefresh);
-      window.removeEventListener('pageshow', handleResumeRefresh);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('pageshow', handleVisibilityOrFocus);
+      window.removeEventListener('pagehide', handlePageHide);
       window.removeEventListener('online', handleOnline);
     };
-  }, [user?.uid, user?.displayName, user?.email, isAllowed, guestShareToken, applyCloudDocument]);
+  }, [user?.uid, user?.displayName, user?.email, isAllowed, guestShareToken, applyCloudDocument, flushPendingSyncToCloud, hasUnsyncedLocalChanges]);
 
   // Automatic self-healing retry whenever syncStatus === 'error' (zero user clicks required)
   useEffect(() => {
@@ -1698,14 +1904,15 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
       try {
+        if (isInitializedFromCloudRef.current && (hasUnsyncedLocalChanges() || isLocalDirtyFlagSet())) {
+          await flushPendingSyncToCloud();
+          return;
+        }
         const data = await loadUserCollectionFromFirestore(user.uid, { fromServer: true });
         if (data) {
           applyCloudDocument(data);
           isInitializedFromCloudRef.current = true;
           setIsInitializedFromCloud(true);
-        }
-        if (isInitializedFromCloudRef.current && isLocalDirtyFlagSet()) {
-          setLocalMutationVersion(v => v + 1);
         }
       } catch {
         // Keep error state and retry on next interval
@@ -1713,52 +1920,32 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }, 10000);
 
     return () => clearInterval(retryTimer);
-  }, [syncStatus, isReadOnly, user?.uid, isAllowed, applyCloudDocument]);
+  }, [syncStatus, isReadOnly, user?.uid, isAllowed, applyCloudDocument, flushPendingSyncToCloud, hasUnsyncedLocalChanges]);
 
   // Debounced Push Sync to Firestore — ONLY fires on explicit local mutations (never on passive cloud loads)
   useEffect(() => {
     if (isReadOnly || !isInitializedFromCloud || !user?.uid || !isAllowed || localMutationVersion === 0) return;
+    if (!hasUnsyncedLocalChanges()) return;
 
     setSyncStatus('syncing');
     setSyncing(true);
 
-    const timer = setTimeout(async () => {
-      isWritingToCloudRef.current = true;
-      try {
-        const currentCards = cardsRef.current;
-        const quantities: Record<string, number> = {};
-        currentCards.forEach(c => { quantities[c.id] = c.quantity; });
-        const ownerName = user.displayName || user.email?.split('@')[0] || 'Treinador Pokémon';
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
 
-        await syncUserCollectionToFirestore(user.uid, {
-          quantities,
-          notes: notesRef.current,
-          decks: decksRef.current,
-          cards: currentCards,
-          deletedCards: pruneDeletedCardsMap(deletedCardsRef.current),
-          shareToken: activeShareTokenRef.current,
-          ownerName,
-          clientId: clientIdRef.current
-        });
-
-        clearLocalSyncOutbox();
-
-        setSyncStatus('synced');
-        setSyncError(null);
-        setSyncing(false);
-        setLastSyncedAt(new Date());
-      } catch (err: any) {
-        console.error('Auto-sync to Firestore error:', err);
-        setSyncStatus('error');
-        setSyncError(err?.message || 'Erro ao enviar alterações para o Cloud Firestore');
-        setSyncing(false);
-      } finally {
-        isWritingToCloudRef.current = false;
-      }
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null;
+      flushPendingSyncToCloud();
     }, 350);
 
-    return () => clearTimeout(timer);
-  }, [localMutationVersion, isInitializedFromCloud, user?.uid, user?.displayName, user?.email, isAllowed, isReadOnly]);
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, [localMutationVersion, isInitializedFromCloud, user?.uid, isAllowed, isReadOnly, flushPendingSyncToCloud, hasUnsyncedLocalChanges]);
 
   const setMuted = (muted: boolean) => {
     setIsMuted(muted);
@@ -1774,14 +1961,18 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (isReadOnly) return;
     soundEffects.playClick();
     const nowIso = new Date().toISOString();
-    setCards(prev => prev.map(c => {
-      if (c.id === cardId) {
-        const nextQty = Math.max(0, c.quantity + delta);
-        saveLocalCardMeta(c, { quantity: nextQty, updated_at: nowIso });
-        return { ...c, quantity: nextQty, updated_at: nowIso };
-      }
-      return c;
-    }));
+    setCards(prev => {
+      const next = prev.map(c => {
+        if (c.id === cardId) {
+          const nextQty = Math.max(0, c.quantity + delta);
+          saveLocalCardMeta(c, { quantity: nextQty, updated_at: nowIso });
+          return { ...c, quantity: nextQty, updated_at: nowIso };
+        }
+        return c;
+      });
+      cardsRef.current = next;
+      return next;
+    });
 
     if (selectedCard && selectedCard.id === cardId) {
       setSelectedCard(prev => prev ? { ...prev, quantity: Math.max(0, prev.quantity + delta), updated_at: nowIso } : null);
@@ -1791,7 +1982,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const toggleCardCollection = (cardId: string): { nextInCollection: boolean; removedMain: boolean } | null => {
     if (isReadOnly) return null;
-    const targetCard = cards.find(c => c.id === cardId);
+    const targetCard = cardsRef.current.find(c => c.id === cardId);
     if (!targetCard) return null;
 
     const nextInCollection = !targetCard.is_collection;
@@ -1803,27 +1994,31 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     }
 
     const nowIso = new Date().toISOString();
-    setCards(prev => prev.map(c => {
-      if (c.id === cardId) {
-        const nextMain = removedMain ? false : c.is_deck_card;
-        const nextCard: Card = {
-          ...c,
-          is_collection: nextInCollection,
-          ...(removedMain ? { is_deck_card: false } : {}),
-          updated_at: nowIso
-        };
-        saveLocalCardMeta(nextCard, {
-          is_collection: nextInCollection,
-          ...(removedMain ? { is_deck_card: nextMain } : {}),
-          updated_at: nowIso
-        });
-        if (nextCard.id?.startsWith('custom-card-')) {
-          saveLocalAddedCard(nextCard);
+    setCards(prev => {
+      const next = prev.map(c => {
+        if (c.id === cardId) {
+          const nextMain = removedMain ? false : c.is_deck_card;
+          const nextCard: Card = {
+            ...c,
+            is_collection: nextInCollection,
+            ...(removedMain ? { is_deck_card: false } : {}),
+            updated_at: nowIso
+          };
+          saveLocalCardMeta(nextCard, {
+            is_collection: nextInCollection,
+            ...(removedMain ? { is_deck_card: nextMain } : {}),
+            updated_at: nowIso
+          });
+          if (nextCard.id?.startsWith('custom-card-')) {
+            saveLocalAddedCard(nextCard);
+          }
+          return nextCard;
         }
-        return nextCard;
-      }
-      return c;
-    }));
+        return c;
+      });
+      cardsRef.current = next;
+      return next;
+    });
 
     if (selectedCard && selectedCard.id === cardId) {
       setSelectedCard(prev => prev ? {
@@ -1840,7 +2035,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const toggleCardFoil = (cardId: string): boolean | null => {
     if (isReadOnly) return null;
-    const targetCard = cards.find(c => c.id === cardId);
+    const targetCard = cardsRef.current.find(c => c.id === cardId);
     if (!targetCard) return null;
 
     const nextIsFoil = !targetCard.is_foil;
@@ -1858,25 +2053,29 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       return currentExtras?.trim().toLowerCase() === 'foil' ? '' : (currentExtras || '');
     };
 
-    setCards(prev => prev.map(c => {
-      if (c.id === cardId) {
-        const nextCard: Card = {
-          ...c,
-          is_foil: nextIsFoil,
-          extras: resolveExtras(c.extras),
-          updated_at: nowIso
-        };
-        saveLocalCardMeta(nextCard, {
-          is_foil: nextIsFoil,
-          updated_at: nowIso
-        });
-        if (nextCard.id?.startsWith('custom-card-')) {
-          saveLocalAddedCard(nextCard);
+    setCards(prev => {
+      const next = prev.map(c => {
+        if (c.id === cardId) {
+          const nextCard: Card = {
+            ...c,
+            is_foil: nextIsFoil,
+            extras: resolveExtras(c.extras),
+            updated_at: nowIso
+          };
+          saveLocalCardMeta(nextCard, {
+            is_foil: nextIsFoil,
+            updated_at: nowIso
+          });
+          if (nextCard.id?.startsWith('custom-card-')) {
+            saveLocalAddedCard(nextCard);
+          }
+          return nextCard;
         }
-        return nextCard;
-      }
-      return c;
-    }));
+        return c;
+      });
+      cardsRef.current = next;
+      return next;
+    });
 
     if (selectedCard && selectedCard.id === cardId) {
       setSelectedCard(prev => prev ? {
@@ -1893,19 +2092,23 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
   const updateCardNote = (cardId: string, note: string) => {
     if (isReadOnly) return;
-    setNotes(prev => ({
-      ...prev,
-      [cardId]: note
-    }));
+    setNotes(prev => {
+      const next = {
+        ...prev,
+        [cardId]: note
+      };
+      notesRef.current = next;
+      return next;
+    });
     markLocalMutation();
   };
 
   const addNewCard = (cardData: Partial<Card>): Card & { isDuplicate?: boolean } => {
     const qtyToAdd = Math.max(1, Number(cardData.quantity) || 1);
-    const existingIndex = findExistingCardIndex(cards, cardData);
+    const existingIndex = findExistingCardIndex(cardsRef.current, cardData);
 
     if (existingIndex >= 0) {
-      const existingCard = cards[existingIndex];
+      const existingCard = cardsRef.current[existingIndex];
       if (isReadOnly) {
         return {
           ...existingCard,
@@ -1935,11 +2138,15 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
       saveLocalCardMeta(updatedCard, {
         quantity: nextQuantity,
-        ...(nextIsFoil !== existingCard.is_foil ? { is_foil: nextIsFoil } : {}),
+        is_foil: updatedCard.is_foil,
         updated_at: nowIso
       });
       saveLocalAddedCard(updatedCard);
-      setCards(prev => prev.map((c, idx) => (idx === existingIndex ? updatedCard : c)));
+      setCards(prev => {
+        const next = prev.map((c, idx) => (idx === existingIndex ? updatedCard : c));
+        cardsRef.current = next;
+        return next;
+      });
 
       if (selectedCard && selectedCard.id === existingCard.id) {
         setSelectedCard(updatedCard);
@@ -1998,9 +2205,17 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     if (newKey && deletedCardsRef.current[newKey]) delete deletedCardsRef.current[newKey];
     if (newCard.id && deletedCardsRef.current[newCard.id]) delete deletedCardsRef.current[newCard.id];
 
-    saveLocalCardMeta(newCard, { quantity: qtyToAdd, is_foil: newCard.is_foil, updated_at: nowIso });
+    saveLocalCardMeta(newCard, {
+      quantity: qtyToAdd,
+      is_foil: newCard.is_foil,
+      updated_at: nowIso
+    });
     saveLocalAddedCard(newCard);
-    setCards(prev => [newCard, ...prev]);
+    setCards(prev => {
+      const next = [newCard, ...prev];
+      cardsRef.current = next;
+      return next;
+    });
     markLocalMutation();
 
     if (newCard.set_code) {
@@ -2077,18 +2292,22 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       return { nextCard, metaPatch };
     };
 
-    setCards(prev => prev.map(c => {
-      if (c.id === cardId) {
-        const { nextCard, metaPatch } = buildUpdatedCard(c);
-        saveLocalCardMeta(nextCard, metaPatch);
-        if (nextCard.id?.startsWith('custom-card-')) {
-          saveLocalAddedCard(nextCard);
-        }
+    setCards(prev => {
+      const next = prev.map(c => {
+        if (c.id === cardId) {
+          const { nextCard, metaPatch } = buildUpdatedCard(c);
+          saveLocalCardMeta(nextCard, metaPatch);
+          if (nextCard.id?.startsWith('custom-card-')) {
+            saveLocalAddedCard(nextCard);
+          }
 
-        return nextCard;
-      }
-      return c;
-    }));
+          return nextCard;
+        }
+        return c;
+      });
+      cardsRef.current = next;
+      return next;
+    });
 
     if (selectedCard?.id === cardId) {
       setSelectedCard(prev => {
@@ -2111,7 +2330,9 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
         if (cKey) deletedCardsRef.current[cKey] = nowIso;
         if (target.id) deletedCardsRef.current[target.id] = nowIso;
       }
-      return prev.filter(c => c.id !== cardId);
+      const next = prev.filter(c => c.id !== cardId);
+      cardsRef.current = next;
+      return next;
     });
     if (selectedCard?.id === cardId) {
       setSelectedCard(null);
@@ -2124,27 +2345,31 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     soundEffects.playClick();
     const nowIso = new Date().toISOString();
 
-    setCards(prev => prev.map(c => {
-      if (c.id === cardId) {
-        const nextMain = !c.is_deck_card;
-        const nextCard: Card = {
-          ...c,
-          is_deck_card: nextMain,
-          ...(nextMain ? { is_collection: true } : {}),
-          updated_at: nowIso
-        };
-        saveLocalCardMeta(nextCard, {
-          is_deck_card: nextMain,
-          ...(nextMain ? { is_collection: true } : {}),
-          updated_at: nowIso
-        });
-        if (nextCard.id?.startsWith('custom-card-')) {
-          saveLocalAddedCard(nextCard);
+    setCards(prev => {
+      const next = prev.map(c => {
+        if (c.id === cardId) {
+          const nextMain = !c.is_deck_card;
+          const nextCard: Card = {
+            ...c,
+            is_deck_card: nextMain,
+            ...(nextMain ? { is_collection: true } : {}),
+            updated_at: nowIso
+          };
+          saveLocalCardMeta(nextCard, {
+            is_deck_card: nextMain,
+            ...(nextMain ? { is_collection: true } : {}),
+            updated_at: nowIso
+          });
+          if (nextCard.id?.startsWith('custom-card-')) {
+            saveLocalAddedCard(nextCard);
+          }
+          return nextCard;
         }
-        return nextCard;
-      }
-      return c;
-    }));
+        return c;
+      });
+      cardsRef.current = next;
+      return next;
+    });
 
     if (selectedCard && selectedCard.id === cardId) {
       setSelectedCard(prev => {
@@ -2578,13 +2803,15 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     setSyncError(null);
     soundEffects.playScan();
     try {
+      const targetSeq = localMutationSeqRef.current;
       const serverData = await loadUserCollectionFromFirestore(user.uid, { fromServer: true });
       const ownerName = user.displayName || user.email?.split('@')[0] || 'Treinador Pokémon';
       if (serverData && Array.isArray(serverData.cards) && serverData.cards.length > 0) {
-        const wasDirty = isLocalDirtyFlagSet();
+        const wasDirty = isLocalDirtyFlagSet() || hasUnsyncedLocalChanges();
         const { mergedCards, mergedDeletedCards, needsPushBack } = mergeCloudCardsWithLocalPending(
           serverData.cards as Card[],
-          serverData.deletedCards as Record<string, string> | undefined
+          serverData.deletedCards as Record<string, string> | undefined,
+          { localCards: cardsRef.current }
         );
 
         const nextNotes = wasDirty
@@ -2625,12 +2852,18 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
           } finally {
             isWritingToCloudRef.current = false;
           }
+          lastAppliedCloudUpdatedMsRef.current = Date.now();
           setLastSyncedAt(new Date());
         } else {
-          setLastSyncedAt(serverData.lastUpdated ? new Date(serverData.lastUpdated) : new Date());
+          const serverMs = serverData.lastUpdated ? (new Date(serverData.lastUpdated).getTime() || Date.now()) : Date.now();
+          lastAppliedCloudUpdatedMsRef.current = Math.max(lastAppliedCloudUpdatedMsRef.current, serverMs);
+          setLastSyncedAt(new Date(serverMs));
         }
 
-        clearLocalSyncOutbox();
+        syncedMutationSeqRef.current = Math.max(syncedMutationSeqRef.current, targetSeq);
+        if (localMutationSeqRef.current === targetSeq) {
+          clearLocalSyncOutbox();
+        }
         isInitializedFromCloudRef.current = true;
         setIsInitializedFromCloud(true);
         setSyncStatus('synced');
@@ -2658,7 +2891,11 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
       } finally {
         isWritingToCloudRef.current = false;
       }
-      clearLocalSyncOutbox();
+      syncedMutationSeqRef.current = Math.max(syncedMutationSeqRef.current, targetSeq);
+      lastAppliedCloudUpdatedMsRef.current = Date.now();
+      if (localMutationSeqRef.current === targetSeq) {
+        clearLocalSyncOutbox();
+      }
       isInitializedFromCloudRef.current = true;
       setIsInitializedFromCloud(true);
       setSyncStatus('synced');
@@ -2688,7 +2925,7 @@ export const CollectionProvider: React.FC<{ children: React.ReactNode }> = ({ ch
     try {
       const serverData = await loadUserCollectionFromFirestore(user.uid, { fromServer: true });
       if (serverData) {
-        applyCloudDocument(serverData, { ignoreLocalOutbox: true });
+        applyCloudDocument(serverData, { ignoreLocalOutbox: true, forceApply: true });
         isInitializedFromCloudRef.current = true;
         setIsInitializedFromCloud(true);
         setSyncing(false);
